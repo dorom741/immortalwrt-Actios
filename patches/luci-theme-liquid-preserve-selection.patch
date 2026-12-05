@@ -1,0 +1,6 @@
+--- a/Makefile
++++ b/Makefile
+@@ -41 +41,2 @@
+-	if [ "$$(uci -q get luci.main.mediaurlbase)" != "/luci-static/liquid" ]; then
++	if [ "$${PKG_UPGRADE}" != 1 ] && \
++	   [ "$$(uci -q get luci.main.mediaurlbase)" != "/luci-static/liquid" ]; then

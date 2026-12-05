@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# Keep Liquid as the initial default while registering both themes.
+# Run after the theme packages' 30_* defaults for deterministic selection.
+# This overlay is shared by all profiles; skip devices without the Liquid package.
+[ -d /www/luci-static/liquid ] || exit 0
+
+uci set luci.themes.Liquid=/luci-static/liquid
+uci set luci.themes.Argon=/luci-static/argon
+uci set luci.main.mediaurlbase=/luci-static/liquid
+uci commit luci
+
+exit 0
