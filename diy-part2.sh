@@ -31,3 +31,15 @@ sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/M
 # 添加 Liquid LuCI 主题；固定版本并与 Argon 共存
 git clone --depth=1 --branch luci-theme-liquid-v1.0-r22 https://github.com/zzsj0928/luci-theme-liquid.git package/luci-theme-liquid
 patch -d package/luci-theme-liquid -p1 < "$GITHUB_WORKSPACE/patches/luci-theme-liquid-preserve-selection.patch"
+
+# 兼容旧核心源码：libffi 已从 packages feed 迁入核心仓库；无原生定义时补齐
+# 来源：openwrt/openwrt 9b835ec6264f3364a22a9c67909f16bf5e5328d1
+if [ ! -f package/libs/libffi/Makefile ]; then
+  LIBFFI_OVERLAY="$GITHUB_WORKSPACE/package-overlay/libs/libffi/Makefile"
+  if [ ! -f "$LIBFFI_OVERLAY" ]; then
+    echo "错误：缺少 libffi 包定义：$LIBFFI_OVERLAY" >&2
+    exit 1
+  fi
+  mkdir -p package/libs/libffi || exit 1
+  cp "$LIBFFI_OVERLAY" package/libs/libffi/Makefile || exit 1
+fi
