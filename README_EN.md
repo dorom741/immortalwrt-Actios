@@ -58,6 +58,7 @@ Tired of finding a decent firmware? Software repos won't install, the version is
 | mf601   | Supported                                                  |
 | wf2     | Supported                                                  |
 | jz02v10 | Supported                                                  |
+| jz07uv10 | Supported (not yet verified on device)                      |
 | sp970v11| Supported                                                  |
 | sp970v10| Supported                                                  |
 

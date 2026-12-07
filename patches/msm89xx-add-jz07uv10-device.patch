@@ -1,0 +1,21 @@
+diff --git a/target/linux/msm89xx/image/msm8916.mk b/target/linux/msm89xx/image/msm8916.mk
+index 2d3f65a9d6..d43bb01623 100644
+--- a/target/linux/msm89xx/image/msm8916.mk
++++ b/target/linux/msm89xx/image/msm8916.mk
+@@ -109,6 +109,16 @@ define Device/openstick-jz02v10
+ endef
+ TARGET_DEVICES += openstick-jz02v10
+ 
++define Device/openstick-jz07uv10
++  $(Device/msm8916)
++  DEVICE_VENDOR := Zhihe
++  DEVICE_MODEL := OpenStick JZ07U_V10
++  DEVICE_DTS := msm8916-thwc-jz07uv10
++  DEVICE_DTS_DIR := ../dts
++  DEVICE_PACKAGES := openstick-tweaks wpad-basic-wolfssl qcom-msm8916-modem-openstick-jz07uv10-firmware qcom-msm8916-openstick-jz07uv10-wcnss-firmware qcom-msm8916-wcnss-openstick-jz07uv10-nv
++endef
++TARGET_DEVICES += openstick-jz07uv10
++
+ define Device/openstick-sp970v11
+   $(Device/msm8916)
+   DEVICE_VENDOR := GeXing

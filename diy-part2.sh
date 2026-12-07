@@ -43,3 +43,20 @@ if [ ! -f package/libs/libffi/Makefile ]; then
   mkdir -p package/libs/libffi || exit 1
   cp "$LIBFFI_OVERLAY" package/libs/libffi/Makefile || exit 1
 fi
+
+# 添加 JZ07U_V10 设备支持（DTS + device profile）
+# 注入失败必须中断脚本：否则 patch 上下文漂移时 profile 不会被写入，
+# make defconfig 会静默把 DEVICE_openstick-jz07uv10 裁掉，CI 却"成功"产出
+# 默认机型（ufi003）的固件 —— 那是一份没有基带、也不是本机型号的固件。
+set -e
+cp "$GITHUB_WORKSPACE/dts/msm8916-thwc-jz07uv10.dts" target/linux/msm89xx/dts/
+patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-add-jz07uv10-device.patch"
+grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
+	echo "错误：JZ07U_V10 profile 注入失败（patch 未生效）" >&2
+	exit 1
+}
+
+# JZ07U_V10 专用基带固件包（基带取自本机原厂 NON-HLOS 备份）
+mkdir -p package/firmware/qcom-firmware-jz07uv10
+cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
+
