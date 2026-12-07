@@ -1,0 +1,13 @@
+diff --git a/target/linux/msm89xx/dts/msm8916.dtsi b/target/linux/msm89xx/dts/msm8916.dtsi
+index abbd092a75..99b43d579e 100644
+--- a/target/linux/msm89xx/dts/msm8916.dtsi
++++ b/target/linux/msm89xx/dts/msm8916.dtsi
+@@ -2135,7 +2135,7 @@
+ 				 <&gcc GCC_SDCC2_APPS_CLK>,
+ 				 <&xo_board>;
+ 			clock-names = "iface", "core", "xo";
+-			resets = <&gcc GCC_SDCC1_BCR>;
++			resets = <&gcc GCC_SDCC2_BCR>;
+ 			pinctrl-0 = <&sdc2_default>;
+ 			pinctrl-1 = <&sdc2_sleep>;
+ 			pinctrl-names = "default", "sleep";

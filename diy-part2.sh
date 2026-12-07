@@ -102,3 +102,13 @@ done
   exit 1
 }
 
+# 修正 sdhc_2 的复位源：immortalwrt 自维护的 dts 拷贝里写成了 GCC_SDCC1_BCR(36)，
+# 而 sdhc_2 应使用 GCC_SDCC2_BCR(37) —— 两者是不同寄存器，用错会复位错模块。
+# SD 卡供电不在这里加：主线内核只读 vmmc-supply / vqmmc-supply，
+# 且 msm8916-pm8916.dtsi 已给 &sdhc_2 配好 l11(固定 2.95V) / l12(1.8~2.95V)。
+patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-sdhc2-reset.patch"
+grep -q 'GCC_SDCC2_BCR' target/linux/msm89xx/dts/msm8916.dtsi || {
+	echo "错误：sdhc_2 复位源修正 patch 未生效" >&2
+	exit 1
+}
+
