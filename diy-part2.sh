@@ -61,10 +61,24 @@ mkdir -p package/firmware/qcom-firmware-jz07uv10
 cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
 
 # 打开 PM8916 电池/充电驱动（内核 6.12 / 6.18 主线均已含驱动本体，只是 config 没开）
-# 同时修正充电属性名：6.12/6.18 的 pm8916_lbc 驱动读 qcom,fast-charge-safe-voltage /
-# qcom,fast-charge-safe-current，旧名 qcom,vdd-safe / qcom,ibat-safe 读不到 →
-# 驱动 probe 失败；mf32 还把 pm8916_charger 用作 extcon，会连带影响 USB OTG 识别。
-patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-pm8916-charger-properties.patch"
+# 同时修正 mf32 / mf601 的 PM8916 充电与 BMS 节点：
+#   1) 属性名：6.12/6.18 的 pm8916_lbc 驱动读 qcom,fast-charge-safe-voltage /
+#      qcom,fast-charge-safe-current，旧名 qcom,vdd-safe / qcom,ibat-safe 读不到 →
+#      驱动 probe 失败；mf32 还把 pm8916_charger 用作 extcon，会连带影响 USB OTG 识别。
+#   2) 中断名：mf601 的 charger@1000 / vm-bms@4000 只有 interrupts 没有 interrupt-names，
+#      而主线 pm8916_lbc / pm8916_bms_vm 用 platform_get_irq_byname() 取 "usb_vbus" /
+#      "fifo"，取不到就 probe 失败 → 驱动起不来。补的名字与 pm8916.dtsi 共享节点的
+#      命名表一致（usb_vbus = SPMI 0x13 索引 1，fifo = SPMI 0x40 索引 4），
+#      中断号本身不改动。
+patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-pm8916-charger-bms-dts.patch"
+grep -q 'qcom,fast-charge-safe-voltage' target/linux/msm89xx/dts/msm8916-ufi-mf601.dts || {
+	echo "错误：mf601 充电属性修正 patch 未生效" >&2
+	exit 1
+}
+grep -q 'interrupt-names = "usb_vbus";' target/linux/msm89xx/dts/msm8916-ufi-mf601.dts || {
+	echo "错误：mf601 充电/BMS 中断名修正 patch 未生效" >&2
+	exit 1
+}
 
 # 内核 config 按版本分文件打 patch：锁定树只有 config-6.12，master 树有 config-6.18，
 # 单个双目标 patch 在缺失目标文件时会报错并中断 CI

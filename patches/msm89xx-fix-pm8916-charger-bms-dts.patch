@@ -14,12 +14,14 @@ index f392977674..34a17f5aac 100644
  	monitored-battery = <&battery>;
  };
 diff --git a/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts b/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts
-index e2ff464a1f..8b1d325ace 100644
+index e2ff464a1f..0cdfd71de0 100644
 --- a/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts
 +++ b/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts
-@@ -2075,8 +2075,8 @@
+@@ -2074,9 +2074,10 @@
+ 					compatible = "qcom,pm8916-lbc";
  					reg = <0x1000 0x1200 0x1300 0x1600>;
  					interrupts = <0x00 0x13 0x01 0x03>;
++					interrupt-names = "usb_vbus";
  					status = "okay";
 -					qcom,vdd-safe = <0x401640>;
 -					qcom,ibat-safe = <0xaae60>;
@@ -28,3 +30,11 @@ index e2ff464a1f..8b1d325ace 100644
  					monitored-battery = <0x56>;
  					phandle = <0x58>;
  				};
+@@ -2142,6 +2143,7 @@
+ 					compatible = "qcom,pm8916-bms-vm";
+ 					reg = <0x4000>;
+ 					interrupts = <0x00 0x40 0x04 0x01>;
++					interrupt-names = "fifo";
+ 					status = "okay";
+ 					monitored-battery = <0x56>;
+ 					power-supplies = <0x58>;
