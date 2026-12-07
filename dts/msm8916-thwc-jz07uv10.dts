@@ -137,3 +137,25 @@
 &pm8916_usbin {
 	status = "okay";
 };
+
+/*
+ * Battery related VADC channels. The factory DTB defines 12 channels;
+ * the shared dtsi only carries the 7 generic ones.
+ */
+&pm8916_vadc {
+	channel@6 {
+		reg = <VADC_VBAT_SNS>;
+	};
+
+	channel@b {
+		reg = <VADC_CHG_TEMP>;
+	};
+
+	channel@30 {
+		reg = <VADC_LR_MUX1_BAT_THERM>;
+	};
+
+	channel@31 {
+		reg = <VADC_LR_MUX2_BAT_ID>;
+	};
+};
