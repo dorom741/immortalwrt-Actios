@@ -13,32 +13,31 @@
 		reg = <0x00 0x80000000 0x00 0x20000000>;
 	};
 
-	leds: leds {
-		sim_sel {
-			label = "sim:sel";
-			gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
-			default-state = "on";
-		};
-
-		sim_en {
-			label = "sim:en";
-			gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
-			default-state = "off";
-		};
-
-		sim_sel2 {
-			label = "sim:sel2";
-			gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
-			default-state = "off";
-		};
-
-		sim_en2 {
-			label = "sim:en2";
-			gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
-			default-state = "off";
-		};
+	/*
+	 * The PM8916 VM-BMS and LBC charger drivers both call
+	 * power_supply_get_battery_info(), which resolves the
+	 * "monitored-battery" reference on their own node and requires
+	 * it to point at a "simple-battery" node. Pointing them at the
+	 * BMS node itself makes both probes abort.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4200000>;
+		charge-full-design-microamp-hours = <1500000>;
+		energy-full-design-microwatt-hours = <5550000>;
 	};
 };
+
+/*
+ * The leds node itself comes from msm8916-ufi.dtsi; only the three
+ * colour LEDs are overridden below. The SIM control pins are NOT
+ * declared as gpio-leds children: they are owned by the mpss
+ * pinctrl (sim_ctrl_default) further down. A GPIO claimed by two
+ * subsystems has ambiguous ownership and the selection state becomes
+ * unpredictable depending on probe order.
+ */
 
 &button_restart {
 	gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
@@ -61,6 +60,80 @@
 	bias-pull-down;
 };
 
+/*
+ * Only the three LEDs live on these pins. gpio1 / gpio20 / gpio22 are
+ * owned by sim_ctrl_default below and must not be listed here as
+ * well: two pinctrl states configuring the same pin means whichever
+ * probes last wins.
+ */
 &gpio_leds_default {
-	pins = "gpio1","gpio6","gpio7","gpio8","gpio20", "gpio22", "gpio23";
+	pins = "gpio6","gpio7","gpio8","gpio23";
+};
+
+/*
+ * SIM card selection. The interface differs per board, so the pinctrl
+ * has to be provided here rather than in the shared dtsi.
+ *
+ * gpio1  - eSIM path select (low  = eSIM disconnected)
+ * gpio20 - SIM enable / hot-detect
+ * gpio22 - physical SIM slot select (high = physical slot)
+ */
+&mpss {
+	pinctrl-0 = <&sim_ctrl_default>;
+	pinctrl-names = "default";
+};
+
+&tlmm {
+	sim_ctrl_default: sim-ctrl-default-state {
+		esim-sel-pins {
+			pins = "gpio1";
+			bias-disable;
+			output-low;
+		};
+
+		sim-en-pins {
+			pins = "gpio20";
+			bias-disable;
+			output-low;
+		};
+
+		sim-sel-pins {
+			pins = "gpio22";
+			bias-disable;
+			output-high;
+		};
+	};
+};
+
+/* SD card on sdhc2. Supply comes from the shared dtsi. */
+&sdhc_2 {
+	status = "okay";
+	cap-sd-highspeed;
+	max-frequency = <200000000>;
+};
+
+/*
+ * Battery charger and fuel gauge.
+ * The safe voltage / current match the factory DTB charger values
+ * (vddsafe 4200 mV, ibatsafe 1440 mA); the driver reads them in uV
+ * and uA respectively.
+ */
+&pm8916_bms {
+	status = "okay";
+
+	monitored-battery = <&battery>;
+	power-supplies = <&pm8916_charger>;
+};
+
+&pm8916_charger {
+	status = "okay";
+
+	qcom,fast-charge-safe-voltage = <4200000>;
+	qcom,fast-charge-safe-current = <1440000>;
+
+	monitored-battery = <&battery>;
+};
+
+&pm8916_usbin {
+	status = "okay";
 };
