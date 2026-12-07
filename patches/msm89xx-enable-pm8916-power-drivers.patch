@@ -1,0 +1,13 @@
+diff --git a/target/linux/msm89xx/config-6.18 b/target/linux/msm89xx/config-6.18
+index 4f5c882f2b..de2753626b 100644
+--- a/target/linux/msm89xx/config-6.18
++++ b/target/linux/msm89xx/config-6.18
+@@ -650,6 +650,8 @@ CONFIG_POWER_RESET_MSM=y
+ CONFIG_POWER_RESET_QCOM_PON=y
+ CONFIG_POWER_SUPPLY=y
+ CONFIG_POWER_SUPPLY_HWMON=y
++CONFIG_BATTERY_PM8916_BMS_VM=y
++CONFIG_CHARGER_PM8916_LBC=y
+ CONFIG_PPS=y
+ CONFIG_PREEMPT=y
+ CONFIG_PREEMPTION=y

@@ -60,3 +60,10 @@ grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
 mkdir -p package/firmware/qcom-firmware-jz07uv10
 cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
 
+# 打开 PM8916 电池/充电驱动（内核 6.18 已含驱动本体，只是 config 没开）
+patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-enable-pm8916-power-drivers.patch"
+grep -q 'CONFIG_BATTERY_PM8916_BMS_VM=y' target/linux/msm89xx/config-6.18 || {
+	echo "错误：PM8916 电源驱动 patch 未生效" >&2
+	exit 1
+}
+
