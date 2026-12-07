@@ -1,0 +1,30 @@
+diff --git a/target/linux/msm89xx/dts/msm8916-ufi-mf32.dts b/target/linux/msm89xx/dts/msm8916-ufi-mf32.dts
+index f392977674..34a17f5aac 100644
+--- a/target/linux/msm89xx/dts/msm8916-ufi-mf32.dts
++++ b/target/linux/msm89xx/dts/msm8916-ufi-mf32.dts
+@@ -133,8 +133,8 @@
+ &pm8916_charger {
+ 	status = "okay";
+ 
+-	qcom,vdd-safe = <4380000>;
+-	qcom,ibat-safe = <1000000>;
++	qcom,fast-charge-safe-voltage = <4380000>;
++	qcom,fast-charge-safe-current = <1000000>;
+ 
+ 	monitored-battery = <&battery>;
+ };
+diff --git a/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts b/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts
+index e2ff464a1f..8b1d325ace 100644
+--- a/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts
++++ b/target/linux/msm89xx/dts/msm8916-ufi-mf601.dts
+@@ -2075,8 +2075,8 @@
+ 					reg = <0x1000 0x1200 0x1300 0x1600>;
+ 					interrupts = <0x00 0x13 0x01 0x03>;
+ 					status = "okay";
+-					qcom,vdd-safe = <0x401640>;
+-					qcom,ibat-safe = <0xaae60>;
++					qcom,fast-charge-safe-voltage = <0x401640>;
++					qcom,fast-charge-safe-current = <0xaae60>;
+ 					monitored-battery = <0x56>;
+ 					phandle = <0x58>;
+ 				};

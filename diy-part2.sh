@@ -60,10 +60,31 @@ grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
 mkdir -p package/firmware/qcom-firmware-jz07uv10
 cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
 
-# 打开 PM8916 电池/充电驱动（内核 6.18 已含驱动本体，只是 config 没开）
-patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-enable-pm8916-power-drivers.patch"
-grep -q 'CONFIG_BATTERY_PM8916_BMS_VM=y' target/linux/msm89xx/config-6.18 || {
-	echo "错误：PM8916 电源驱动 patch 未生效" >&2
-	exit 1
+# 打开 PM8916 电池/充电驱动（内核 6.12 / 6.18 主线均已含驱动本体，只是 config 没开）
+# 同时修正充电属性名：6.12/6.18 的 pm8916_lbc 驱动读 qcom,fast-charge-safe-voltage /
+# qcom,fast-charge-safe-current，旧名 qcom,vdd-safe / qcom,ibat-safe 读不到 →
+# 驱动 probe 失败；mf32 还把 pm8916_charger 用作 extcon，会连带影响 USB OTG 识别。
+patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-pm8916-charger-properties.patch"
+
+# 内核 config 按版本分文件打 patch：锁定树只有 config-6.12，master 树有 config-6.18，
+# 单个双目标 patch 在缺失目标文件时会报错并中断 CI
+n_pm_cfg=0
+for kv in 6.12 6.18; do
+  cfg="target/linux/msm89xx/config-$kv"
+  [ -f "$cfg" ] || continue
+  patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-enable-pm8916-power-drivers-$kv.patch"
+  grep -q 'CONFIG_BATTERY_PM8916_BMS_VM=y' "$cfg" || {
+    echo "错误：PM8916 电池驱动 patch 未生效（$cfg）" >&2
+    exit 1
+  }
+  grep -q 'CONFIG_CHARGER_PM8916_LBC=y' "$cfg" || {
+    echo "错误：PM8916 充电驱动 patch 未生效（$cfg）" >&2
+    exit 1
+  }
+  n_pm_cfg=$((n_pm_cfg + 1))
+done
+[ "$n_pm_cfg" -gt 0 ] || {
+  echo "错误：未找到任何可用的 msm89xx 内核 config（6.12 / 6.18）" >&2
+  exit 1
 }
 
