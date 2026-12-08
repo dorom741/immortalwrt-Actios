@@ -50,7 +50,11 @@ fi
 # 默认机型（ufi003）的固件 —— 那是一份没有基带、也不是本机型号的固件。
 set -e
 cp "$GITHUB_WORKSPACE/dts/msm8916-thwc-jz07uv10.dts" target/linux/msm89xx/dts/
-patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-add-jz07uv10-device.patch"
+# --fuzz=0：GNU patch 的默认 fuzz 是 2，上下文漂移时它会打印
+# "Hunk #N succeeded ... (fuzz Y)" 但退出码仍是 0，set -e 拦不住 →
+# patch 可能被静默应用到别处，CI 会产出一份"注入没生效但构建成功"的固件。
+# --fuzz=0 让任何上下文漂移都变成非零退出 → 脚本中断 → 响亮失败。
+patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/msm89xx-add-jz07uv10-device.patch"
 grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
 	echo "错误：JZ07U_V10 profile 注入失败（patch 未生效）" >&2
 	exit 1
@@ -70,7 +74,8 @@ cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." pack
 #      "fifo"，取不到就 probe 失败 → 驱动起不来。补的名字与 pm8916.dtsi 共享节点的
 #      命名表一致（usb_vbus = SPMI 0x13 索引 1，fifo = SPMI 0x40 索引 4），
 #      中断号本身不改动。
-patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-pm8916-charger-bms-dts.patch"
+# --fuzz=0：上下文漂移必须响亮失败，而不是带着 fuzz 静默生效
+patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-pm8916-charger-bms-dts.patch"
 grep -q 'qcom,fast-charge-safe-voltage' target/linux/msm89xx/dts/msm8916-ufi-mf601.dts || {
 	echo "错误：mf601 充电属性修正 patch 未生效" >&2
 	exit 1
@@ -79,6 +84,14 @@ grep -q 'interrupt-names = "usb_vbus";' target/linux/msm89xx/dts/msm8916-ufi-mf6
 	echo "错误：mf601 充电/BMS 中断名修正 patch 未生效" >&2
 	exit 1
 }
+# 旧属性名必须彻底消失：若 patch 因上下文漂移被静默应用（fuzz）到别处，
+# 上面的正向 grep 可能仍 PASS，但驱动读不到属性 → probe 失败。
+if grep -q 'qcom,vdd-safe\|qcom,ibat-safe' \
+        target/linux/msm89xx/dts/msm8916-ufi-mf32.dts \
+        target/linux/msm89xx/dts/msm8916-ufi-mf601.dts; then
+	echo "错误：旧充电属性名仍然存在（patch 可能未按预期生效）" >&2
+	exit 1
+fi
 
 # 内核 config 按版本分文件打 patch：锁定树只有 config-6.12，master 树有 config-6.18，
 # 单个双目标 patch 在缺失目标文件时会报错并中断 CI
@@ -86,7 +99,8 @@ n_pm_cfg=0
 for kv in 6.12 6.18; do
   cfg="target/linux/msm89xx/config-$kv"
   [ -f "$cfg" ] || continue
-  patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-enable-pm8916-power-drivers-$kv.patch"
+  # --fuzz=0：上下文漂移必须响亮失败，而不是带着 fuzz 静默生效
+  patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/msm89xx-enable-pm8916-power-drivers-$kv.patch"
   grep -q 'CONFIG_BATTERY_PM8916_BMS_VM=y' "$cfg" || {
     echo "错误：PM8916 电池驱动 patch 未生效（$cfg）" >&2
     exit 1
@@ -106,7 +120,8 @@ done
 # 而 sdhc_2 应使用 GCC_SDCC2_BCR(37) —— 两者是不同寄存器，用错会复位错模块。
 # SD 卡供电不在这里加：主线内核只读 vmmc-supply / vqmmc-supply，
 # 且 msm8916-pm8916.dtsi 已给 &sdhc_2 配好 l11(固定 2.95V) / l12(1.8~2.95V)。
-patch -p1 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-sdhc2-reset.patch"
+# --fuzz=0：上下文漂移必须响亮失败，而不是带着 fuzz 静默生效
+patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/msm89xx-fix-sdhc2-reset.patch"
 grep -q 'GCC_SDCC2_BCR' target/linux/msm89xx/dts/msm8916.dtsi || {
 	echo "错误：sdhc_2 复位源修正 patch 未生效" >&2
 	exit 1
