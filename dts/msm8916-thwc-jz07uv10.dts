@@ -105,7 +105,18 @@
 	};
 };
 
-/* SD card on sdhc2. Supply comes from the shared dtsi. */
+/*
+ * SD card on sdhc2. Supply comes from the shared dtsi:
+ * vmmc-supply = pm8916_l11 (fixed 2.95 V), vqmmc-supply = pm8916_l12
+ * (1.8-2.95 V). Never let this run at 3.3 V.
+ *
+ * The bus frequency is NOT verified on hardware. The factory DTB sets no
+ * max-frequency and leaves this controller disabled, so the factory firmware
+ * has no working reference for it either; 200 MHz is the driver default and
+ * is only spelled out here to make the behaviour deterministic. Verify with a
+ * test clip before soldering a socket. If reads fail or CRC errors show up,
+ * drop to 100000000 and remove cap-sd-highspeed.
+ */
 &sdhc_2 {
 	status = "okay";
 	cap-sd-highspeed;
