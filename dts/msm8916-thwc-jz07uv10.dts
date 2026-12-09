@@ -61,13 +61,14 @@
 };
 
 /*
- * Only the three LEDs live on these pins. gpio1 / gpio20 / gpio22 are
- * owned by sim_ctrl_default below and must not be listed here as
- * well: two pinctrl states configuring the same pin means whichever
- * probes last wins.
+ * Only the three LEDs live on these pins. All four SIM control pins are
+ * owned by sim_ctrl_default below and must not be listed here as well:
+ * two pinctrl states configuring the same pin means whichever probes
+ * last wins. In particular, gpio23 has no gpio-leds child, so leaving it
+ * here would select the pin without giving it a driver or a level.
  */
 &gpio_leds_default {
-	pins = "gpio6","gpio7","gpio8","gpio23";
+	pins = "gpio6","gpio7","gpio8";
 };
 
 /*
@@ -77,6 +78,11 @@
  * gpio1  - eSIM path select (low  = eSIM disconnected)
  * gpio20 - SIM enable / hot-detect
  * gpio22 - physical SIM slot select (high = physical slot)
+ * gpio23 - second SIM slot select (high = enabled, factory default on)
+ *
+ * The factory gpio_led_pins group uses bias-pull-down for all four SIM
+ * pins. Keeping gpio23 in this state also gives it an owner and a defined
+ * level instead of leaving it unused in gpio_leds_default.
  */
 &mpss {
 	pinctrl-0 = <&sim_ctrl_default>;
@@ -87,19 +93,25 @@
 	sim_ctrl_default: sim-ctrl-default-state {
 		esim-sel-pins {
 			pins = "gpio1";
-			bias-disable;
+			bias-pull-down;
 			output-low;
 		};
 
 		sim-en-pins {
 			pins = "gpio20";
-			bias-disable;
+			bias-pull-down;
 			output-low;
 		};
 
 		sim-sel-pins {
 			pins = "gpio22";
-			bias-disable;
+			bias-pull-down;
+			output-high;
+		};
+
+		sim2-sel-pins {
+			pins = "gpio23";
+			bias-pull-down;
 			output-high;
 		};
 	};
@@ -145,8 +157,22 @@
 	monitored-battery = <&battery>;
 };
 
+/*
+ * charger@1000 and usb-detect@1300 both request the usb_vbus IRQ
+ * (<0x0 0x13 1>), but neither pm8916_lbc nor extcon-qcom-spmi-misc sets
+ * IRQF_SHARED. Enabling both makes the second probe fail with -EBUSY.
+ * Use the charger as the VBUS extcon provider, as on ufi-mf32.
+ */
 &pm8916_usbin {
-	status = "okay";
+	status = "disabled";
+};
+
+&usb {
+	extcon = <&pm8916_charger>, <&usb_id>;
+};
+
+&usb_hs_phy {
+	extcon = <&pm8916_charger>;
 };
 
 /*
@@ -164,9 +190,11 @@
 
 	channel@30 {
 		reg = <VADC_LR_MUX1_BAT_THERM>;
+		qcom,ratiometric;
 	};
 
 	channel@31 {
 		reg = <VADC_LR_MUX2_BAT_ID>;
+		qcom,ratiometric;
 	};
 };

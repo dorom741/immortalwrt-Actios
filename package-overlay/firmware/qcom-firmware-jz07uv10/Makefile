@@ -7,10 +7,14 @@
 # JZ07U_V10 专用基带固件包
 #
 # 基带来源：本机 QualcommPremiumTool_backup/NON-HLOS.bin（原厂基带镜像）。
-#   该镜像与 upstream 的 openstick-jz02v10-modem.bin 文件列表完全一致（55 项），
-#   其中 48 项逐字节相同，仅 7 项为机型差异（mba.mbn 与 modem.b01/b18/b20/b21/b24/mdt）。
+#   该镜像与 upstream 的 openstick-jz02v10-modem.bin 文件列表完全一致（53 项），
+#   其中 46 项逐字节相同，仅 7 项为机型差异（mba.mbn 与 modem.b01/b18/b20/b21/b24/mdt）。
 #   本包的做法：以 upstream tarball 内的 openstick-jz02v10-modem.bin 为基底提取全部
 #   基带文件，再用 files/ 下的本机差异文件覆盖，得到本机专用的基带。
+#
+#   注意：openstick-jz07uv10-nv.bin 是从 upstream 的 openstick-jz02v10-nv.bin
+#   原样复制并改名，并非从本机导出的机型专属 WCNSS NV。跨板复用 NV 的
+#   板级射频校准影响尚未在实机验证；不要把它当作本机 NV 备份。
 #
 #   不依赖 mtools（mcopy）：upstream 的 Makefile 用 mcopy，但 CI 构建环境未安装
 #   mtools 会导致编译失败，故改用自带的纯 Python3 脚本 files/extract_fat.py。
@@ -53,7 +57,7 @@ define Build/Compile
 	$(PYTHON) $(CURDIR)/files/extract_fat.py \
 		$(PKG_BUILD_DIR)/openstick-jz02v10-modem.bin \
 		$(PKG_BUILD_DIR)/openstick-jz07uv10
-	# 用本机 NON-HLOS 的机型差异文件覆盖（其余 48 项已逐字节一致）
+	# 用本机 NON-HLOS 的机型差异文件覆盖（其余 46 项已逐字节一致）
 	cp $(CURDIR)/files/mba.mbn $(PKG_BUILD_DIR)/openstick-jz07uv10/
 	cp $(CURDIR)/files/modem.b01 $(PKG_BUILD_DIR)/openstick-jz07uv10/
 	cp $(CURDIR)/files/modem.b18 $(PKG_BUILD_DIR)/openstick-jz07uv10/

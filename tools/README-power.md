@@ -48,8 +48,8 @@ SOC 由安卓侧 `/system/bin/vm_bms` 用户态守护进程按 OCV 曲线计算�
 
 板级 DTS 在共享 `pm8916.dtsi` 的 7 个通用 VADC 通道之后，补了 4 个电池相关通道
 （`channel@6` vbat_sns / `channel@b` chg_temp / `channel@30` batt_therm /
-`channel@31` batt_id）。这 4 个通道**只写了 `reg`**，没有写任何校准或缩放属性，
-原因如下：
+`channel@31` batt_id）。除 `reg` 外，只给原厂明确标为 ratiometric 的
+`channel@30` / `channel@31` 写了 `qcom,ratiometric`，其它属性不照搬。
 
 - 主线 `qcom-spmi-vadc` 驱动的 `scale_fn_type` 由**驱动内部的通道表**
   （`vadc_chans[]`）决定，设备树写不了；
@@ -59,6 +59,9 @@ SOC 由安卓侧 `/system/bin/vm_bms` 用户态守护进程按 OCV 曲线计算�
   照抄会让驱动 probe 直接失败；
 - 原厂的 `pre-div-channel-scaling = <0x01>` 是高通私有属性且语义是**索引**，
   主线对应属性 `qcom,pre-scaling` 的语义是**值对**，直接照搬会得到错误的分压比。
+- 原厂 `chan@30` / `chan@31` 的 `qcom,calibration-type = "ratiometric"`
+  与主线 `qcom,ratiometric` 是同一语义：它选择 ratiometric 校准图，
+  **不是一组需要实测猜出的校准参数**，因此可以按原厂值补写。
 
 因此这 4 个通道在主线上的实际能力是：
 
@@ -67,11 +70,11 @@ SOC 由安卓侧 `/system/bin/vm_bms` 用户态守护进程按 OCV 曲线计算�
 | vbat_sns | `0x06` (`VADC_VBAT_SNS`) | `VADC_CHAN_NO_SCALE` | **只有原始 ADC 码**，没有标定后的电压 |
 | chg_temp | `0x0b` (`VADC_CHG_TEMP`) | `VADC_CHAN_NO_SCALE` | **只有原始 ADC 码**，没有标定后的温度 |
 | batt_therm | `0x30` (`VADC_LR_MUX1_BAT_THERM`) | `VADC_CHAN_NO_SCALE` | **只有原始 ADC 码**，没有标定后的温度 |
-| batt_id | `0x31` (`VADC_LR_MUX2_BAT_ID`) | `SCALE_DEFAULT` | 有**未经标定**的电压读数（无 PROCESSED 标定） |
+| batt_id | `0x31` (`VADC_LR_MUX2_BAT_ID`) | `VADC_CHAN_VOLT` + `SCALE_DEFAULT` | **RAW + PROCESSED**（驱动默认缩放；未与原厂读数标定比对） |
 
 结论：**batt_therm / chg_temp 的温度换算与 batt_id 的电阻换算未经实机标定。**
-在拿不到实机读数与原厂读数做比对之前，不应臆测校准参数
-（`qcom,ratiometric` 之类会改变校准图选择的属性也一律不写）。
+`ratiometric` 只修正校准类型选择，不代表已经验证读数与原厂一致；
+其余校准或缩放属性仍需实机与原厂读数比对后才能补写。
 
 ## 4. 充电安全阈值
 
@@ -91,31 +94,25 @@ SOC 由安卓侧 `/system/bin/vm_bms` 用户态守护进程按 OCV 曲线计算�
 # 电池电压（µV）
 cat /sys/class/power_supply/battery/voltage_now
 cat /sys/class/power_supply/battery/status
-# VADC 通道（原始值，未经标定）
+# VADC 通道（sysfs 编号 = 通道的 reg 值）
 ls /sys/bus/iio/devices/                      # 先确认设备号（通常 iio:device0）
-cat /sys/bus/iio/devices/iio:device0/in_voltage7_raw    # vbat_sns   (reg 0x06)
-cat /sys/bus/iio/devices/iio:device0/in_voltage8_raw    # chg_temp   (reg 0x0b)
-cat /sys/bus/iio/devices/iio:device0/in_voltage9_raw    # batt_therm (reg 0x30)
-cat /sys/bus/iio/devices/iio:device0/in_voltage10_raw   # batt_id    (reg 0x31)
+cat /sys/bus/iio/devices/iio:device0/in_voltage6_raw    # vbat_sns   (reg 0x06)
+cat /sys/bus/iio/devices/iio:device0/in_voltage11_raw   # chg_temp   (reg 0x0b)
+cat /sys/bus/iio/devices/iio:device0/in_voltage48_raw   # batt_therm (reg 0x30)
+cat /sys/bus/iio/devices/iio:device0/in_voltage49_raw   # batt_id    (reg 0x31)
 dmesg | grep -iE "pm8916|bms|charger|power_supply|vadc"
 ```
 
-> **为什么是 7/8/9/10 而不是 6/11/48/49**（控制器实测）：
-> `qcom-spmi-vadc.c` 的 `vadc_get_fw_data()` 用
-> `device_for_each_child_node_scoped()` 遍历设备树子节点，
-> 并以 `iio_chan->address = index++` 分配 IIO 通道号 ——
-> **IIO 通道索引 = 设备树子节点的先后顺序，不是 `reg` 的值**。
-> 合并后 `adc@3100` 的子节点顺序（控制器编译 + 反编译实测）：
-> `channel@0`(0x00)→0、`channel@7`(0x07)→1、`channel@8`(0x08)→2、
-> `channel@9`(0x09)→3、`channel@a`(0x0a)→4、`channel@e`(0x0e)→5、
-> `channel@f`(0x0f)→6、**`channel@6`(0x06)→7**、**`channel@b`(0x0b)→8**、
-> **`channel@30`(0x30)→9**、**`channel@31`(0x31)→10**。
-> → `in_voltage6_raw` 读到的其实是 `channel@f`(VDD_VADC)，
-> `in_voltage11_raw` / `in_voltage48_raw` / `in_voltage49_raw` **根本不存在**。
+> **为什么是 6/11/48/49**：
+> `qcom-spmi-vadc.c` 的 `vadc_get_fw_data()` 把 DT 子节点的 `reg`
+> 写入 `iio_chan->channel`（0x06、0x0b、0x30、0x31 的十进制分别为
+> 6、11、48、49）。`industrialio-core.c` 命名单端通道的 sysfs 文件时
+> 使用的是 **`chan->channel`**，所以文件名是
+> `in_voltage6_raw` / `in_voltage11_raw` / `in_voltage48_raw` /
+> `in_voltage49_raw`。
 >
-> **索引依赖设备树子节点顺序**：若将来调整了 `pm8916_vadc` 的子节点顺序，
-> 索引会变。届时可用「逐个读 `in_voltage*_raw`，看哪个随电池电压变化」
-> 来重新定位。
+> `iio_chan->address = index++` 是驱动内部查表的地址，
+> **不是 sysfs 文件编号**；不要用它推导 `in_voltage7/8/9/10_raw`。
 
 ## 6. 本次未验证的事项
 
