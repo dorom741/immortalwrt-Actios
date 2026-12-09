@@ -10,6 +10,30 @@ echo  https://github.com/x7780/immortalwrt-Actios
 echo.
 echo ============================================
 echo.
+rem ============================================================
+rem [!] 本脚本在 JZ07U_V10 上【完全不可用】——请勿执行
+rem
+rem 原因：该机原厂 aboot 的 fastboot 命令分派表被厂商裁剪过，只剩
+rem       getvar: / download: / version。flash: / erase: / reboot /
+rem       continue / oem / setvar: / get_staged 在二进制中根本不存在。
+rem       => 下面所有 fastboot erase / flash / reboot / oem dump /
+rem          get_staged 都会报 remote: 'unknown command'，
+rem          【boot 分区不会被写入】，设备不会被真正刷机。
+rem
+rem 正确路线：
+rem   A) 刷 OpenWrt：必须先用 9008 EDL 把 lk2nd.img 刷进 boot 分区
+rem      （tmp/tools/openwrt/lk2nd.img），用 lk2nd 获得完整 fastboot
+rem      命令表后，本脚本的 fastboot 步骤才成立。
+rem      代价：lk2nd 会覆盖 Magisk 的 boot.img，root 随之消失。
+rem   B) 刷安卓/原厂固件：直接走 9008 firehose，
+rem      用 tmp/jz07uv10/flash/ 下的 rawprogram0.xml + patch0.xml。
+rem   C) 基带备份：【不要】用 fastboot oem dump + get_staged
+rem      （lk2nd / aboot.bin 里也没有 get_staged，只有 'no data staged'），
+rem      改用 root 直读分区：
+rem        adb shell su -c "dd if=/dev/block/bootdevice/by-name/fsg of=/sdcard/fsg.mbn bs=4096"
+rem
+rem 取证与完整方案：docs/research/2026-12-08-jz07uv10-fastboot-diag-analysis.md
+rem ============================================================
 echo [1/4] 正在检测设备连接...
 echo.
 

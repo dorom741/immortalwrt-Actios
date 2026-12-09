@@ -273,6 +273,14 @@ func (d *Device) FlashFileSparse(partition, path string, chunkSize int, progress
 }
 
 // OEMDump 备份分区（fastboot oem dump + get_staged）
+//
+// ⚠️ 适用性限制（2026-12-08 实测修正）：
+//   JZ07U_V10 的原厂 aboot 裁剪掉了 fastboot 命令分派表，只剩
+//   getvar: / download: / version，**没有 oem，也没有 get_staged**。
+//   即使刷入 lk2nd，lk2nd 里同样**没有 get_staged**（只有 'no data staged'）。
+//   => 该方法在 JZ07U_V10 上不适用，基带备份应改用 root 直读分区：
+//      adb shell su -c "dd if=/dev/block/bootdevice/by-name/fsg of=/sdcard/fsg.mbn bs=4096"
+//   详见 docs/research/2026-12-08-jz07uv10-fastboot-diag-analysis.md §3.1
 func (d *Device) OEMDump(partition, outFile string) error {
 	// oem dump <partition>
 	resp, err := d.Command("oem dump " + partition)

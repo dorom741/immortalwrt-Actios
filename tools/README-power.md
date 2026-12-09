@@ -100,6 +100,7 @@ cat /sys/bus/iio/devices/iio:device0/in_voltage6_raw    # vbat_sns   (reg 0x06)
 cat /sys/bus/iio/devices/iio:device0/in_voltage11_raw   # chg_temp   (reg 0x0b)
 cat /sys/bus/iio/devices/iio:device0/in_voltage48_raw   # batt_therm (reg 0x30)
 cat /sys/bus/iio/devices/iio:device0/in_voltage49_raw   # batt_id    (reg 0x31)
+cat /sys/bus/iio/devices/iio:device0/in_voltage49_processed  # batt_id 默认缩放电压（未标定）
 dmesg | grep -iE "pm8916|bms|charger|power_supply|vadc"
 ```
 

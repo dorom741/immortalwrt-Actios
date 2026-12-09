@@ -132,7 +132,10 @@ func main() {
 		outFile := filepath.Join(backupDir, part+".bin")
 		fmt.Printf("  → 备份 %-12s", part)
 		if err := dev.OEMDump(part, outFile); err != nil {
-			fmt.Printf("%s失败（跳过）%s\n", colorYellow, colorReset)
+			// ⚠️ JZ07U_V10 原厂 aboot 无 oem/get_staged 命令，此路径必然失败。
+			//    正确做法是 root 直读分区（见 2026-12-08 文档 §3.1）：
+			//      adb shell su -c "dd if=/dev/block/bootdevice/by-name/<part> of=/sdcard/<part>.mbn bs=4096"
+			fmt.Printf("%s失败（跳过；该机 aboot 无 oem/get_staged，请改用 root 直读分区）%s\n", colorYellow, colorReset)
 		} else {
 			fmt.Printf("%s完成%s\n", colorGreen, colorReset)
 		}
