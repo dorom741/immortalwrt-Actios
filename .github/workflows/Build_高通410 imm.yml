@@ -288,7 +288,12 @@ jobs:
 
     - name: Get kernel version
       run: |
-        KERNEL_VER=$(cat /mnt/openwrt/build_dir/target-*/linux-*/linux-*/.kernelversion 2>/dev/null | head -1 || echo "未知")
+        KERNEL_RELEASE=$(find /mnt/openwrt/build_dir -type f -path '*/linux-*/include/config/kernel.release' -print -quit)
+        if [ -n "$KERNEL_RELEASE" ]; then
+          KERNEL_VER=$(cat "$KERNEL_RELEASE")
+        else
+          KERNEL_VER="未知"
+        fi
         echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
 
 
@@ -306,9 +311,131 @@ jobs:
         name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: openwrt/bin
 
+    - name: Organize JZ07U_V10 files
+      id: organize_jz07
+      if: ${{ github.event.inputs.profile == 'jz07uv10' && env.UPLOAD_FIRMWARE == 'true' && !cancelled() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        die() {
+          echo "::error::$*"
+          exit 1
+        }
+
+        OPENWRT_ROOT="$(readlink -f "$GITHUB_WORKSPACE/openwrt")"
+        TARGET_DIR="$OPENWRT_ROOT/bin/targets/msm89xx/msm8916"
+        PROFILE="${{ github.event.inputs.profile }}"
+
+        [[ "$PROFILE" == "jz07uv10" ]] || die "错误的 JZ07 profile: $PROFILE"
+        [[ -d "$TARGET_DIR" ]] || die "目标目录不存在: $TARGET_DIR"
+        cd "$TARGET_DIR"
+
+        while IFS= read -r expected; do
+          [[ -n "$expected" ]] || continue
+          grep -Fqx "$expected" "$OPENWRT_ROOT/.config" ||
+            die ".config 缺少: $expected"
+        done <<'EOF'
+        CONFIG_TARGET_msm89xx_msm8916_DEVICE_openstick-jz07uv10=y
+        CONFIG_TARGET_PROFILE="DEVICE_openstick-jz07uv10"
+        CONFIG_TARGET_ROOTFS_PARTSIZE=768
+        CONFIG_TARGET_ROOTFS_EXT4FS=y
+        CONFIG_TARGET_IMAGES_GZIP=y
+        EOF
+
+        shopt -s nullglob
+        BOOT_GZ_CANDIDATES=(*-openstick-jz07uv10-ext4-boot.img.gz)
+        SYSTEM_GZ_CANDIDATES=(*-openstick-jz07uv10-ext4-system.img.gz)
+        MANIFEST_CANDIDATES=(*-openstick-jz07uv10.manifest)
+        shopt -u nullglob
+
+        [[ ${#BOOT_GZ_CANDIDATES[@]} -eq 1 ]] ||
+          die "boot.img.gz 候选数不是 1: ${#BOOT_GZ_CANDIDATES[@]}"
+        [[ ${#SYSTEM_GZ_CANDIDATES[@]} -eq 1 ]] ||
+          die "system.img.gz 候选数不是 1: ${#SYSTEM_GZ_CANDIDATES[@]}"
+        [[ ${#MANIFEST_CANDIDATES[@]} -eq 1 ]] ||
+          die "manifest 候选数不是 1: ${#MANIFEST_CANDIDATES[@]}"
+
+        BOOT_GZ="${BOOT_GZ_CANDIDATES[0]}"
+        SYSTEM_GZ="${SYSTEM_GZ_CANDIDATES[0]}"
+        MANIFEST="${MANIFEST_CANDIDATES[0]}"
+
+        rm -rf flash_package release_files
+        mkdir -p flash_package release_files
+
+        # 外层 gzip 只解一次；system.img 解压后仍是 Android sparse。
+        gzip -t "$BOOT_GZ" "$SYSTEM_GZ"
+        gzip -dc "$BOOT_GZ" > flash_package/openwrt-boot.img
+        gzip -dc "$SYSTEM_GZ" > flash_package/system.img
+
+        printf '%s  %s\n' \
+          '339a96e21ce5967f9234b1e0ade378da2cb4bb11d90a41c66e41d951642ca9ab' \
+          "$GITHUB_WORKSPACE/tools/lk2nd.img" |
+          sha256sum -c - >/dev/null ||
+          die "tools/lk2nd.img SHA256 不匹配"
+        printf '%s  %s\n' \
+          '1f87ff0f469f19a45995b211acb7ac876a7b3be32658ee46838b430e957b3049' \
+          "$GITHUB_WORKSPACE/tools/qhypstub.bin" |
+          sha256sum -c - >/dev/null ||
+          die "tools/qhypstub.bin SHA256 不匹配"
+
+        # 保留原始 lk2nd，供 lk2nd 下 fastboot flash lk2nd 使用。
+        cp "$GITHUB_WORKSPACE/tools/lk2nd.img" flash_package/lk2nd.img
+
+        # 物理合并镜像只用于 9008：lk2nd[0,508KiB) + qhypstub[508KiB,512KiB) + OS boot[512KiB,...]
+        python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_boot.py" \
+          --lk2nd "$GITHUB_WORKSPACE/tools/lk2nd.img" \
+          --qhypstub "$GITHUB_WORKSPACE/tools/qhypstub.bin" \
+          --os-boot flash_package/openwrt-boot.img \
+          --output flash_package/boot.img
+
+        KERNEL_DIR="$(make -C "$OPENWRT_ROOT/target/linux/msm89xx" \
+          TOPDIR="$OPENWRT_ROOT" --no-print-directory val.LINUX_DIR)" ||
+          die "无法解析 LINUX_DIR"
+        [[ "$KERNEL_DIR" != *$'\n'* ]] ||
+          die "LINUX_DIR 不是唯一路径: $KERNEL_DIR"
+        case "$KERNEL_DIR" in
+          "$OPENWRT_ROOT"/build_dir/target-*/linux-msm89xx_msm8916/linux-*) ;;
+          *) die "LINUX_DIR 路径不符合 msm89xx/msm8916: $KERNEL_DIR" ;;
+        esac
+
+        KERNEL_CONFIG="$KERNEL_DIR/.config"
+        [[ -s "$KERNEL_CONFIG" ]] ||
+          die "最终 kernel config 不存在: $KERNEL_CONFIG"
+
+        python3 "$GITHUB_WORKSPACE/tools/verify_jz07uv10_images.py" \
+          --boot flash_package/boot.img \
+          --system flash_package/system.img \
+          --manifest "$MANIFEST" \
+          --kernel-config "$KERNEL_CONFIG" \
+          --lk2nd "$GITHUB_WORKSPACE/tools/lk2nd.img" \
+          --qhypstub "$GITHUB_WORKSPACE/tools/qhypstub.bin" \
+          --rawprogram-out flash_package/rawprogram.xml
+
+        # 通用脚本只复制到暂存目录；源文件保留，仅从 JZ07 发布包移除 BAT。
+        cp -r "$GITHUB_WORKSPACE/刷机脚本/." flash_package/
+        [[ -f "$GITHUB_WORKSPACE/刷机脚本/一键升级补丁.bat" ]] ||
+          die "通用 BAT 源文件不应被删除"
+        rm -f flash_package/一键升级补丁.bat
+        [[ ! -e flash_package/一键升级补丁.bat ]] ||
+          die "JZ07 发布包仍包含一键升级补丁.bat"
+
+        ZIP_NAME="OpenWrt_${PROFILE}${{ env.FILE_DATE }}_刷机包.zip"
+        (cd flash_package && zip -r "../$ZIP_NAME" .)
+
+        mv "$ZIP_NAME" release_files/
+        cp "$MANIFEST" release_files/
+        for metadata in config.buildinfo feeds.buildinfo version.buildinfo sha256sums; do
+          [[ -f "$metadata" ]] || die "缺少 release 元数据: $metadata"
+        done
+        cp config.buildinfo feeds.buildinfo version.buildinfo sha256sums release_files/
+
+        echo "FIRMWARE=$TARGET_DIR/release_files" >> "$GITHUB_ENV"
+        echo "status=success" >> "$GITHUB_OUTPUT"
+
     - name: Organize files
       id: organize
-      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
+      if: ${{ github.event.inputs.profile != 'jz07uv10' && env.UPLOAD_FIRMWARE == 'true' && !cancelled() }}
       run: |
         cd openwrt/bin/targets/*/*
         rm -rf packages
@@ -347,7 +474,7 @@ jobs:
 
     - name: Upload firmware directory
       uses: actions/upload-artifact@main
-      if: steps.organize.outputs.status == 'success' && !cancelled()
+      if: ${{ (steps.organize.outputs.status == 'success' || steps.organize_jz07.outputs.status == 'success') && !cancelled() }}
       with:
         name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE }}
@@ -394,7 +521,7 @@ jobs:
 
 
     - name: Generate file list
-      if: env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success'
+      if: ${{ env.UPLOAD_RELEASE == 'true' && (steps.organize.outputs.status == 'success' || steps.organize_jz07.outputs.status == 'success') }}
       run: |
         find ${{ env.FIRMWARE }} -type f > file_list.txt
         echo "Collected files:"
@@ -404,7 +531,7 @@ jobs:
 
 
     - name: Upload firmware to release
-      if: env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success'
+      if: ${{ env.UPLOAD_RELEASE == 'true' && (steps.organize.outputs.status == 'success' || steps.organize_jz07.outputs.status == 'success') }}
       uses: ncipollo/release-action@main
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

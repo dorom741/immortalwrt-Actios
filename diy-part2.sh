@@ -1,4 +1,7 @@
 #!/bin/bash
+# 所有注入步骤必须失败即停，避免 CI 在配置或补丁未生效时继续产出错误固件。
+set -euo pipefail
+
 # DIY脚本
 # https://github.com/P3TERX/Actions-OpenWrt
 # 文件名: diy-part2.sh
@@ -48,7 +51,6 @@ fi
 # 注入失败必须中断脚本：否则 patch 上下文漂移时 profile 不会被写入，
 # make defconfig 会静默把 DEVICE_openstick-jz07uv10 裁掉，CI 却"成功"产出
 # 默认机型（ufi003）的固件 —— 那是一份没有基带、也不是本机型号的固件。
-set -e
 cp "$GITHUB_WORKSPACE/dts/msm8916-thwc-jz07uv10.dts" target/linux/msm89xx/dts/
 # --fuzz=0：GNU patch 的默认 fuzz 是 2，上下文漂移时它会打印
 # "Hunk #N succeeded ... (fuzz Y)" 但退出码仍是 0，set -e 拦不住 →
