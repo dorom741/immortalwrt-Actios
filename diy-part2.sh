@@ -129,3 +129,38 @@ grep -q 'GCC_SDCC2_BCR' target/linux/msm89xx/dts/msm8916.dtsi || {
 	exit 1
 }
 
+# 独立 JZ07U rescue profile：只生成 initramfs 启动镜像，不改变常规固件配置。
+# 内核 gadget 配置必须内建；仅把 gc/adbd 软件包放入 rootfs 不会启用 configfs。
+if [ "${JZ07UV10_RESCUE:-0}" = "1" ]; then
+  grep -q '^CONFIG_TARGET_msm89xx_msm8916_DEVICE_openstick-jz07uv10=y$' .config || {
+    echo "错误：rescue 模式要求 JZ07U_V10 profile" >&2
+    exit 1
+  }
+
+  set_config_value() {
+    local file="$1" symbol="$2" value="$3"
+    if grep -q "^${symbol}=" "$file"; then
+      sed -i "s|^${symbol}=.*|${symbol}=${value}|" "$file"
+    elif grep -q "^# ${symbol} is not set$" "$file"; then
+      sed -i "s|^# ${symbol} is not set$|${symbol}=${value}|" "$file"
+    else
+      printf '%s=%s\n' "$symbol" "$value" >> "$file"
+    fi
+  }
+
+  set_config_value .config CONFIG_TARGET_ROOTFS_INITRAMFS y
+
+  n_rescue_kernel_configs=0
+  for kv in 6.12 6.18; do
+    kernel_config="target/linux/msm89xx/config-${kv}"
+    [ -f "$kernel_config" ] || continue
+    set_config_value "$kernel_config" CONFIG_USB_CONFIGFS y
+    set_config_value "$kernel_config" CONFIG_USB_CONFIGFS_RNDIS y
+    n_rescue_kernel_configs=$((n_rescue_kernel_configs + 1))
+  done
+  [ "$n_rescue_kernel_configs" -gt 0 ] || {
+    echo "错误：未找到 msm89xx 6.12/6.18 内核配置，无法启用 rescue RNDIS" >&2
+    exit 1
+  }
+fi
+

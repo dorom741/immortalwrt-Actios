@@ -1,0 +1,100 @@
+#!/bin/sh /etc/rc.common
+# Temporary JZ07U rescue RNDIS link. It is inert unless the rescue boot
+# command line contains jz07uv10_rescue=1.
+
+START=05
+
+is_rescue_boot() {
+	case " $(cat /proc/cmdline 2>/dev/null) " in
+		*" jz07uv10_rescue=1 "*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+start() {
+	is_rescue_boot || return 0
+	set -eu
+
+	G=/sys/kernel/config/usb_gadget/jz07uv10
+	CONFIGFS=/sys/kernel/config
+	UDC=""
+
+	mkdir -p "$CONFIGFS"
+	if ! grep -qs " $CONFIGFS configfs " /proc/mounts; then
+		mount -t configfs none "$CONFIGFS" || {
+			logger -t jz07uv10-rescue "cannot mount configfs"
+			return 1
+		}
+	fi
+
+	for candidate in /sys/class/udc/*; do
+		[ -e "$candidate" ] || continue
+		UDC=${candidate##*/}
+		break
+	done
+	[ -n "$UDC" ] || {
+		logger -t jz07uv10-rescue "no USB device controller found"
+		return 1
+	}
+
+	mkdir -p "$G/strings/0x409" \
+		"$G/configs/c.1/strings/0x409" \
+		"$G/functions/rndis.usb0" \
+		"$G/os_desc"
+
+	printf '0x18d1\n' > "$G/idVendor"
+	printf '0xd001\n' > "$G/idProduct"
+	printf '0x0200\n' > "$G/bcdUSB"
+	printf '0x0200\n' > "$G/bcdDevice"
+	printf '0xef\n' > "$G/bDeviceClass"
+	printf '0x02\n' > "$G/bDeviceSubClass"
+	printf '0x01\n' > "$G/bDeviceProtocol"
+	printf 'JZ07U\n' > "$G/strings/0x409/manufacturer"
+	printf 'JZ07U Rescue RNDIS\n' > "$G/strings/0x409/product"
+	printf 'JZ07U-RESCUE-0001\n' > "$G/strings/0x409/serialnumber"
+	printf 'Rescue network\n' > "$G/configs/c.1/strings/0x409/configuration"
+	printf '250\n' > "$G/configs/c.1/MaxPower"
+
+	printf '02:07:10:00:00:01\n' > "$G/functions/rndis.usb0/dev_addr"
+	printf '02:07:10:00:00:02\n' > "$G/functions/rndis.usb0/host_addr"
+	if [ ! -L "$G/configs/c.1/rndis.usb0" ]; then
+		ln -s ../../functions/rndis.usb0 "$G/configs/c.1/rndis.usb0"
+	fi
+
+	# Microsoft OS descriptors make Windows select its inbox RNDIS driver.
+	printf '1\n' > "$G/os_desc/use"
+	printf '0xcd\n' > "$G/os_desc/b_vendor_code"
+	printf 'MSFT100\n' > "$G/os_desc/qw_sign"
+	mkdir -p "$G/functions/rndis.usb0/os_desc/interface.rndis"
+	printf 'RNDIS\n' > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id"
+	printf '5162001\n' > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id"
+	if [ ! -L "$G/os_desc/c.1" ]; then
+		ln -s ../configs/c.1 "$G/os_desc/c.1"
+	fi
+
+	bound=""
+	if [ -r "$G/UDC" ]; then
+		read -r bound < "$G/UDC" || true
+	fi
+	if [ -z "$bound" ]; then
+		printf '%s\n' "$UDC" > "$G/UDC" || {
+			logger -t jz07uv10-rescue "failed to bind gadget to $UDC"
+			return 1
+		}
+	fi
+
+	i=0
+	while [ ! -e /sys/class/net/usb0 ] && [ "$i" -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/usb0 ] || {
+		logger -t jz07uv10-rescue "RNDIS interface usb0 did not appear"
+		return 1
+	}
+
+	ip link set dev usb0 up || return 1
+	ip address show dev usb0 | grep -q '192\.168\.77\.1/24' ||
+		ip address add 192.168.77.1/24 dev usb0 || return 1
+	logger -t jz07uv10-rescue "RNDIS ready on 192.168.77.1/24 (host: 192.168.77.2)"
+}

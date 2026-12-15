@@ -5,6 +5,7 @@ import argparse
 import struct
 import sys
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 MIB = 1024 * 1024
@@ -159,7 +160,7 @@ def boot_header(path, errors, offset=0):
     return data, fields, cmdline
 
 
-def validate_os_boot(path, errors):
+def validate_os_boot(path, errors, deep=False):
     parsed = boot_header(path, errors, LK2ND_OFFSET)
     if parsed is None:
         return
@@ -178,6 +179,85 @@ def validate_os_boot(path, errors):
             f"{path}: {os_boot_size} bytes exceeds boot+512KiB region "
             f"({BOOT_PARTITION_SIZE - LK2ND_OFFSET} bytes)"
         )
+    if deep:
+        validate_boot_dtb(data, fields, errors)
+
+
+def read_cstring(data, offset):
+    end = data.index(0, offset)
+    return data[offset:end].decode(errors="replace"), end + 1
+
+
+def validate_boot_dtb(data, fields, errors):
+    kernel_size, page_size = fields[0], fields[7]
+    start = LK2ND_OFFSET + page_size
+    kernel = data[start:start + kernel_size]
+    try:
+        compressed = zlib.decompressobj(31)
+        compressed.decompress(kernel)
+        compressed.flush()
+        dtb = compressed.unused_data if compressed.eof else b""
+    except zlib.error:
+        dtb = b""
+    if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
+        errors.append("OS boot: missing DTB appended after the gzip kernel")
+        return
+
+    try:
+        magic, total, struct_start, strings_start, _, _, _, _, strings_size, struct_size = \
+            struct.unpack_from(">10I", dtb, 0)
+        if magic != 0xD00DFEED or total > len(dtb):
+            raise ValueError("invalid FDT header")
+        strings = dtb[strings_start:strings_start + strings_size]
+        position = struct_start
+        struct_end = struct_start + struct_size
+        stack = []
+        properties = {}
+        while position < struct_end:
+            token = struct.unpack_from(">I", dtb, position)[0]
+            position += 4
+            if token == 1:  # FDT_BEGIN_NODE
+                name, position = read_cstring(dtb, position)
+                position = (position + 3) & ~3
+                stack.append(name)
+            elif token == 2:  # FDT_END_NODE
+                stack.pop()
+            elif token == 3:  # FDT_PROP
+                length, name_offset = struct.unpack_from(">II", dtb, position)
+                position += 8
+                name, _ = read_cstring(strings, name_offset)
+                path = "/" + "/".join(part for part in stack if part)
+                properties[(path, name)] = dtb[position:position + length]
+                position = (position + length + 3) & ~3
+            elif token == 4:  # FDT_NOP
+                continue
+            elif token == 9:  # FDT_END
+                break
+            else:
+                raise ValueError(f"unknown FDT token {token}")
+    except (IndexError, struct.error, ValueError) as error:
+        errors.append(f"OS boot: invalid DTB structure: {error}")
+        return
+
+    def text(path, name):
+        return properties.get((path, name), b"").rstrip(b"\0").decode(errors="replace")
+
+    if text("/", "model") != "JZ07U_V10 4G Modem Stick":
+        errors.append("OS boot DTB: unexpected JZ07 model")
+    compatible = properties.get(("/", "compatible"), b"").split(b"\0")
+    if b"thwc,jz07uv10" not in compatible or b"qcom,msm8916" not in compatible:
+        errors.append("OS boot DTB: missing thwc,jz07uv10/qcom,msm8916 compatible")
+    mmc_path = text("/aliases", "mmc0")
+    if mmc_path != "/soc@0/mmc@7824900":
+        errors.append(f"OS boot DTB: mmc0 alias is {mmc_path!r}")
+        return
+    if text(mmc_path, "status") != "okay":
+        errors.append(f"OS boot DTB: {mmc_path} eMMC is not enabled")
+    if properties.get((mmc_path, "bus-width")) != struct.pack(">I", 8):
+        errors.append(f"OS boot DTB: {mmc_path} eMMC is not 8-bit")
+    for name in ("non-removable", "vmmc-supply", "vqmmc-supply"):
+        if (mmc_path, name) not in properties:
+            errors.append(f"OS boot DTB: {mmc_path} missing {name}")
 
 
 def validate_lk2nd(path, errors):
@@ -228,7 +308,55 @@ def validate_combined_qhypstub(boot_path, qhypstub_path, errors):
         )
 
 
-def validate_sparse(path, errors):
+def validate_ext4_superblock(path, errors):
+    prefix = bytearray()
+    output_offset = 0
+    with path.open("rb") as stream:
+        header = stream.read(28)
+        if len(header) != 28:
+            errors.append(f"{path}: cannot read sparse header for ext4 validation")
+            return
+        _, _, _, _, _, block_size, _, chunks, _ = struct.unpack("<I4H4I", header)
+        for _ in range(chunks):
+            raw = stream.read(12)
+            if len(raw) != 12:
+                break
+            kind, _, chunk_blocks, _ = struct.unpack("<2H2I", raw)
+            output_size = chunk_blocks * block_size
+            if kind == 0xCAC1:
+                take = min(output_size, max(0, 2048 - output_offset))
+                if take:
+                    prefix.extend(stream.read(take))
+                stream.seek(output_size - take, 1)
+            elif kind == 0xCAC2:
+                fill = stream.read(4)
+                take = min(output_size, max(0, 2048 - output_offset))
+                if take:
+                    prefix.extend((fill * ((take + 3) // 4))[:take])
+            elif kind == 0xCAC3:
+                take = min(output_size, max(0, 2048 - output_offset))
+                if take:
+                    prefix.extend(bytes(take))
+            else:
+                stream.seek(4, 1)
+            output_offset += output_size
+            if output_offset >= 2048:
+                break
+    if len(prefix) < 2048 or struct.unpack_from("<H", prefix, 1024 + 56)[0] != 0xEF53:
+        errors.append(f"{path}: expanded image has no valid ext4 superblock")
+        return
+    block_log = struct.unpack_from("<I", prefix, 1024 + 24)[0]
+    blocks_lo = struct.unpack_from("<I", prefix, 1024 + 4)[0]
+    blocks_hi = struct.unpack_from("<I", prefix, 1024 + 0x150)[0]
+    ext4_size = (blocks_lo + (blocks_hi << 32)) * (1024 << block_log)
+    if ext4_size != ROOTFS_MIB * MIB:
+        errors.append(
+            f"{path}: ext4 filesystem size is {ext4_size / MIB:.0f} MiB, "
+            f"expected {ROOTFS_MIB} MiB"
+        )
+
+
+def validate_sparse(path, errors, deep=False):
     with path.open("rb") as stream:
         header = stream.read(28)
         if len(header) != 28:
@@ -277,6 +405,8 @@ def validate_sparse(path, errors):
             f"{path}: expanded rootfs is {expanded / MIB:.0f} MiB, "
             f"expected {ROOTFS_MIB} MiB (system capacity 800 MiB)"
         )
+    elif deep:
+        validate_ext4_superblock(path, errors)
 
 
 def validate_manifest(path, errors):
@@ -306,6 +436,42 @@ def validate_kernel_config(path, errors):
             errors.append(f"{path}: {key}={values.get(key, '<missing>')}, expected {expected}")
 
 
+def validate_gpt(path, errors):
+    data = path.read_bytes()
+    if len(data) < 34 * 512 or data[512:520] != b"EFI PART":
+        errors.append(f"{path}: missing valid primary GPT header")
+        return
+    entry_lba = struct.unpack_from("<Q", data, 512 + 72)[0]
+    entry_count = struct.unpack_from("<I", data, 512 + 80)[0]
+    entry_size = struct.unpack_from("<I", data, 512 + 84)[0]
+    if entry_size < 128 or entry_size % 8 or entry_count < 23:
+        errors.append(f"{path}: invalid GPT partition entry geometry")
+        return
+    entries_end = entry_lba * 512 + entry_count * entry_size
+    if entries_end > len(data):
+        errors.append(f"{path}: truncated GPT partition entries")
+        return
+
+    expected = {
+        22: ("boot", BOOT_LBA, BOOT_SECTORS),
+        23: ("system", SYSTEM_LBA, SYSTEM_SECTORS),
+    }
+    for number, (label, first_lba, sectors) in expected.items():
+        offset = entry_lba * 512 + (number - 1) * entry_size
+        entry = data[offset:offset + entry_size]
+        actual_label = entry[56:128].decode("utf-16le", errors="replace").rstrip("\0")
+        actual_first, actual_last = struct.unpack_from("<QQ", entry, 32)
+        if actual_label != label:
+            errors.append(
+                f"{path}: p{number} label is {actual_label!r}, expected {label!r}"
+            )
+        if actual_first != first_lba or actual_last - actual_first + 1 != sectors:
+            errors.append(
+                f"{path}: p{number} {label} sectors are {actual_first}..{actual_last}, "
+                f"expected start {first_lba} with {sectors} sectors"
+            )
+
+
 def program(filename, label, start, sectors, sparse):
     return ET.Element("program", {
         "SECTOR_SIZE_IN_BYTES": "512",
@@ -332,6 +498,40 @@ def write_rawprogram(output, boot, system):
     ET.ElementTree(root).write(output, encoding="utf-8", xml_declaration=True)
 
 
+def write_diagnostic_rawprograms(output_dir, boot, system, lk2nd):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    variants = {
+        "rawprogram-lk2nd.xml": [
+            program(lk2nd.name, "boot", BOOT_LBA, BOOT_SECTORS, False)
+        ],
+        "rawprogram-openwrt-boot.xml": [
+            program(
+                "openwrt-boot.img",
+                "boot",
+                BOOT_LBA + LK2ND_OFFSET // 512,
+                BOOT_SECTORS - LK2ND_OFFSET // 512,
+                False,
+            )
+        ],
+        "rawprogram-system-sparse.xml": [
+            program(system.name, "system", SYSTEM_LBA, SYSTEM_SECTORS, True)
+        ],
+        "rawprogram-system-raw.xml": [
+            program("system.raw.img", "system", SYSTEM_LBA, SYSTEM_SECTORS, False)
+        ],
+    }
+    for filename, programs in variants.items():
+        root = ET.Element("data")
+        root.append(ET.Comment(" JZ07U_V10 stock GPT; diagnostic single-image write; no GPT/patch entries. "))
+        root.extend(programs)
+        ET.indent(root, space="  ")
+        ET.ElementTree(root).write(
+            output_dir / filename,
+            encoding="utf-8",
+            xml_declaration=True,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--boot", type=Path, required=True)
@@ -341,10 +541,17 @@ def main():
     parser.add_argument("--lk2nd", type=Path, required=True)
     parser.add_argument("--qhypstub", type=Path, required=True)
     parser.add_argument("--rawprogram-out", type=Path)
+    parser.add_argument("--deep-validation", action="store_true")
+    parser.add_argument("--gpt", type=Path, help="stock GPT image required by --deep-validation")
+    parser.add_argument("--diagnostics-out", type=Path)
     args = parser.parse_args()
     errors = []
-    validate_os_boot(args.boot, errors)
-    validate_sparse(args.system, errors)
+    if args.deep_validation and args.gpt is None:
+        errors.append("--deep-validation requires --gpt")
+    if args.gpt is not None:
+        validate_gpt(args.gpt, errors)
+    validate_os_boot(args.boot, errors, deep=args.deep_validation)
+    validate_sparse(args.system, errors, deep=args.deep_validation)
     validate_manifest(args.manifest, errors)
     if args.kernel_config:
         validate_kernel_config(args.kernel_config, errors)
@@ -359,7 +566,20 @@ def main():
     if args.rawprogram_out:
         write_rawprogram(args.rawprogram_out, args.boot, args.system)
         print(f"OK: wrote {args.rawprogram_out}")
-    print("OK: JZ07U_V10 images satisfy the combined lk2nd + stock-GPT system layout")
+    if args.diagnostics_out:
+        write_diagnostic_rawprograms(
+            args.diagnostics_out,
+            args.boot,
+            args.system,
+            args.lk2nd,
+        )
+        print(f"OK: wrote diagnostic rawprograms to {args.diagnostics_out}")
+    if args.deep_validation:
+        print("OK: JZ07U_V10 images match the supplied stock GPT and deep static checks")
+        print("DEEP: DTB model/compatible/mmc0 and ext4 superblock validated")
+    else:
+        print("OK: JZ07U_V10 images match configured layout constants; GPT/deep checks not run")
+    print("NOTE: static validation is not evidence of successful hardware boot")
     return 0
 
 

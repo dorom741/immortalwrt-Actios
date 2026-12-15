@@ -1,0 +1,27 @@
+#!/bin/sh
+# PM8916 WDT is armed when this process opens /dev/watchdog0. Until the USB
+# RNDIS host has configured the link, do not ping it: timeout returns the board
+# through a PMIC hard reset, after which U-Boot's default target is fastboot.
+
+set -eu
+
+WATCHDOG=/dev/watchdog0
+[ -c "$WATCHDOG" ] || WATCHDOG=/dev/watchdog
+[ -c "$WATCHDOG" ] || exit 1
+
+exec 3>"$WATCHDOG"
+
+while :; do
+	if [ -r /sys/class/net/usb0/carrier ] &&
+	   [ "$(cat /sys/class/net/usb0/carrier 2>/dev/null || true)" = 1 ]; then
+		bound=""
+		if [ -r /sys/kernel/config/usb_gadget/jz07uv10/UDC ]; then
+			read -r bound < /sys/kernel/config/usb_gadget/jz07uv10/UDC || true
+		fi
+		if [ -n "$bound" ]; then
+			# Any write pings PM8916's watchdog; avoid the magic-close byte 'V'.
+			printf '\000' >&3
+		fi
+	fi
+	sleep 5
+done

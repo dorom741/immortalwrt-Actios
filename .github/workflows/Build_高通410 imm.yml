@@ -22,6 +22,7 @@ on:
           - ufi103s
           - jz02v10
           - jz07uv10
+          - jz07uv10-rescue
           - qrzl903
           - w001
           - uz801
@@ -54,9 +55,10 @@ env:
   REPO_URL: https://github.com/${{ github.event.inputs.upstream }}
   REPO_BRANCH: master
   FEEDS_CONF: feeds.conf.default
-  CONFIG_FILE: ${{ format('config/{0}.config', github.event.inputs.profile) }}
+  CONFIG_FILE: ${{ format('config/{0}.config', github.event.inputs.profile == 'jz07uv10-rescue' && 'jz07uv10' || github.event.inputs.profile) }}
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
+  JZ07UV10_RESCUE: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && '1' || '0' }}
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
@@ -286,6 +288,47 @@ jobs:
         [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
 
+    - name: Package JZ07U initramfs rescue image
+      if: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && steps.compile.outputs.status == 'success' && !cancelled() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        OPENWRT_ROOT="$(readlink -f "$GITHUB_WORKSPACE/openwrt")"
+        TARGET_DIR="$OPENWRT_ROOT/bin/targets/msm89xx/msm8916"
+        RESCUE_DIR="$TARGET_DIR/jz07uv10-rescue"
+        mkdir -p "$RESCUE_DIR"
+
+        shopt -s nullglob
+        KERNELS=("$TARGET_DIR"/*openstick-jz07uv10-initramfs-kernel.bin)
+        TEMPLATES=("$TARGET_DIR"/*openstick-jz07uv10-ext4-boot.img.gz)
+        shopt -u nullglob
+        [[ ${#KERNELS[@]} -eq 1 ]] || {
+          echo "::error::JZ07U initramfs kernel 候选数不是 1: ${#KERNELS[@]}"
+          exit 1
+        }
+        [[ ${#TEMPLATES[@]} -eq 1 ]] || {
+          echo "::error::JZ07U Android boot template 候选数不是 1: ${#TEMPLATES[@]}"
+          exit 1
+        }
+
+        gzip -t "${TEMPLATES[0]}"
+        gzip -dc "${TEMPLATES[0]}" > "$RESCUE_DIR/template.boot.img"
+        KERNEL_DIR="$(make -C "$OPENWRT_ROOT/target/linux/msm89xx" \
+          TOPDIR="$OPENWRT_ROOT" --no-print-directory val.LINUX_DIR)"
+        [[ -s "$KERNEL_DIR/.config" ]] || {
+          echo "::error::最终内核配置不存在: $KERNEL_DIR/.config"
+          exit 1
+        }
+
+        python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_rescue_boot.py" \
+          --template "$RESCUE_DIR/template.boot.img" \
+          --kernel "${KERNELS[0]}" \
+          --kernel-config "$KERNEL_DIR/.config" \
+          --output "$RESCUE_DIR/jz07uv10-initramfs-rescue-boot.img"
+        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-RESCUE.md" "$RESCUE_DIR/"
+        (cd "$RESCUE_DIR" && sha256sum jz07uv10-initramfs-rescue-boot.img > SHA256SUMS)
+        rm -f "$RESCUE_DIR/template.boot.img"
+
     - name: Get kernel version
       run: |
         KERNEL_RELEASE=$(find /mnt/openwrt/build_dir -type f -path '*/linux-*/include/config/kernel.release' -print -quit)
@@ -378,6 +421,11 @@ jobs:
           "$GITHUB_WORKSPACE/tools/qhypstub.bin" |
           sha256sum -c - >/dev/null ||
           die "tools/qhypstub.bin SHA256 不匹配"
+        printf '%s  %s\n' \
+          '6ac671195b1b0d67b63e398dca22edf304b3db01badb7f8f2ed8a94124c92eba' \
+          "$GITHUB_WORKSPACE/tools/gpt_main0.bin" |
+          sha256sum -c - >/dev/null ||
+          die "tools/gpt_main0.bin SHA256 不匹配；仅用于校验，不得刷入"
 
         # 保留原始 lk2nd，供 lk2nd 下 fastboot flash lk2nd 使用。
         cp "$GITHUB_WORKSPACE/tools/lk2nd.img" flash_package/lk2nd.img
@@ -410,7 +458,12 @@ jobs:
           --kernel-config "$KERNEL_CONFIG" \
           --lk2nd "$GITHUB_WORKSPACE/tools/lk2nd.img" \
           --qhypstub "$GITHUB_WORKSPACE/tools/qhypstub.bin" \
-          --rawprogram-out flash_package/rawprogram.xml
+          --deep-validation \
+          --gpt "$GITHUB_WORKSPACE/tools/gpt_main0.bin" \
+          --rawprogram-out flash_package/rawprogram.xml \
+          --diagnostics-out release_files
+
+        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-DIAGNOSTICS.md" release_files/
 
         # 通用脚本只复制到暂存目录；源文件保留，仅从 JZ07 发布包移除 BAT。
         cp -r "$GITHUB_WORKSPACE/刷机脚本/." flash_package/
@@ -435,7 +488,7 @@ jobs:
 
     - name: Organize files
       id: organize
-      if: ${{ github.event.inputs.profile != 'jz07uv10' && env.UPLOAD_FIRMWARE == 'true' && !cancelled() }}
+      if: ${{ github.event.inputs.profile != 'jz07uv10' && github.event.inputs.profile != 'jz07uv10-rescue' && env.UPLOAD_FIRMWARE == 'true' && !cancelled() }}
       run: |
         cd openwrt/bin/targets/*/*
         rm -rf packages
@@ -478,6 +531,13 @@ jobs:
       with:
         name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE }}
+
+    - name: Upload JZ07U rescue boot artifact
+      uses: actions/upload-artifact@main
+      if: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && steps.compile.outputs.status == 'success' && !cancelled() }}
+      with:
+        name: JZ07U_V10_initramfs_rescue${{ env.FILE_DATE }}
+        path: openwrt/bin/targets/msm89xx/msm8916/jz07uv10-rescue/
 
     - name: Generate release tag
       id: tag
