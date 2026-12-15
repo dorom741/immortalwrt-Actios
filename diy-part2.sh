@@ -148,7 +148,42 @@ if [ "${JZ07UV10_RESCUE:-0}" = "1" ]; then
     fi
   }
 
+  disable_config_value() {
+    local file="$1" symbol="$2"
+    if grep -q "^${symbol}=" "$file"; then
+      sed -i "s|^${symbol}=.*|# ${symbol} is not set|" "$file"
+    elif ! grep -q "^# ${symbol} is not set$" "$file"; then
+      printf '# %s is not set\n' "$symbol" >> "$file"
+    fi
+  }
+
   set_config_value .config CONFIG_TARGET_ROOTFS_INITRAMFS y
+
+  # CONFIG_USB_CONFIGFS 会暴露一组 USB_CONFIGFS_* 子选项。只写父选项会让
+  # 这些子选项在无 TTY 的 CI 中成为 NEW，syncconfig 随后因等待输入而失败。
+  # 必须显式给出完整子选项集合；救援模式只启用原生 configfs RNDIS。
+  usb_configfs_children="
+USB_CONFIGFS_SERIAL
+USB_CONFIGFS_ACM
+USB_CONFIGFS_OBEX
+USB_CONFIGFS_NCM
+USB_CONFIGFS_ECM
+USB_CONFIGFS_ECM_SUBSET
+USB_CONFIGFS_EEM
+USB_CONFIGFS_PHONET
+USB_CONFIGFS_MASS_STORAGE
+USB_CONFIGFS_F_LB_SS
+USB_CONFIGFS_F_FS
+USB_CONFIGFS_F_UAC1
+USB_CONFIGFS_F_UAC1_LEGACY
+USB_CONFIGFS_F_UAC2
+USB_CONFIGFS_F_MIDI
+USB_CONFIGFS_F_MIDI2
+USB_CONFIGFS_F_HID
+USB_CONFIGFS_F_UVC
+USB_CONFIGFS_F_PRINTER
+USB_CONFIGFS_F_TCM
+"
 
   n_rescue_kernel_configs=0
   for kv in 6.12 6.18; do
@@ -156,6 +191,9 @@ if [ "${JZ07UV10_RESCUE:-0}" = "1" ]; then
     [ -f "$kernel_config" ] || continue
     set_config_value "$kernel_config" CONFIG_USB_CONFIGFS y
     set_config_value "$kernel_config" CONFIG_USB_CONFIGFS_RNDIS y
+    for symbol in $usb_configfs_children; do
+      disable_config_value "$kernel_config" "CONFIG_${symbol}"
+    done
     n_rescue_kernel_configs=$((n_rescue_kernel_configs + 1))
   done
   [ "$n_rescue_kernel_configs" -gt 0 ] || {
