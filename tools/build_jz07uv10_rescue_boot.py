@@ -35,6 +35,7 @@ INITRAMFS_REQUIRED_PATHS = frozenset(
         "usr/libexec/ip-tiny",
         "sbin/rpcd",
         "usr/sbin/uhttpd",
+        "lib/libustream-ssl.so",
         "usr/lib/uhttpd_ubus.so",
         "usr/lib/rpcd/ucode.so",
         "usr/libexec/jz07uv10-rescue-watchdog",

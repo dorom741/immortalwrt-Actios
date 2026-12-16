@@ -27,11 +27,14 @@ TARGET_DEVICE = "CONFIG_TARGET_msm89xx_msm8916_DEVICE_openstick-jz07uv10=y"
 
 # Direct packages selected by the rescue rootfs.  Transitive dependencies are
 # intentionally not listed here: Kconfig restores them from package metadata.
+# uhttpd only declares ustream-ssl as a build dependency, so its installed
+# mbedTLS provider must be selected explicitly.
 DIRECT_PACKAGES = frozenset(
     {
         "base-files",
         "busybox",
         "ip-tiny",
+        "libustream-mbedtls",
         "procd",
         "rpcd",
         "rpcd-mod-ucode",
@@ -58,12 +61,14 @@ ALLOWED_PACKAGES = frozenset(
         "libgcc",
         "libjson-c",
         "libjson-script",
+        "libmbedtls",
         "libnl-tiny",
         "libubox",
         "libubus",
         "libuci",
         "libucode",
         "libudebug",
+        "libustream-mbedtls",
         "netifd",
         "openwrt-keyring",
         "procd",

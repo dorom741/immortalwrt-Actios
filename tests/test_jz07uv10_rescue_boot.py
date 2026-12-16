@@ -242,6 +242,7 @@ class RescueBootImageTests(unittest.TestCase):
                 validate_initramfs_payload(payload, cpio)
 
     def test_requires_rescue_runtime_files_in_initramfs(self):
+        self.assertIn("lib/libustream-ssl.so", INITRAMFS_REQUIRED_PATHS)
         with tempfile.TemporaryDirectory() as directory:
             cpio = Path(directory) / "initramfs.cpio"
             cpio.write_bytes(

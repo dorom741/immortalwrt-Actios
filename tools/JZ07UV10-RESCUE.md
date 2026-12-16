@@ -14,7 +14,7 @@
 
 只有打包步骤成功时才会发布正式 `JZ07U_V10_initramfs_rescue*` artifact；失败时仅发布带 `-diagnostic-failed` 后缀的诊断 artifact，避免下游把失败产物误认为可刷写镜像。
 
-裁剪后的 rootfs 采用经审查的精确 36 包核心依赖闭包，保留 busybox/procd、`ip-tiny`/UCI、RNDIS、watchdog、uhttpd 与 rpcd/ubus 基础组件，不包含完整 LuCI、代理插件、基带/WCNSS 固件、SSH、ADB、opkg 或常规防火墙/DNS 套件。CI 会在裁剪前拒绝已安装 feed 的救援构建；第二次 `make defconfig` 后若实际包集与允许闭包不完全一致，也会直接失败。当前 uhttpd 会在救援启动早期被显式禁用，避免在 Web Failsafe 尚未实现时意外暴露无认证 HTTP 服务；当前闭包也不包含 TLS provider，不能宣称已支持 HTTPS。
+裁剪后的 rootfs 采用经审查的精确 38 包核心依赖闭包，保留 busybox/procd、`ip-tiny`/UCI、RNDIS、watchdog、uhttpd、mbedTLS/ustream 与 rpcd/ubus 基础组件，不包含完整 LuCI、代理插件、基带/WCNSS 固件、SSH、ADB、opkg 或常规防火墙/DNS 套件。CI 会在裁剪前拒绝已安装 feed 的救援构建；第二次 `make defconfig` 后若实际包集与允许闭包不完全一致，也会直接失败。mbedTLS provider 用于满足 uhttpd 的构建及运行依赖；当前 uhttpd 仍会在救援启动早期被显式禁用，Web Failsafe 尚未实现，因此不能宣称已提供可用的 HTTP/HTTPS 恢复界面。
 
 ## 远端 USB 观察
 

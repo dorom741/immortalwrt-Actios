@@ -17,6 +17,7 @@ EXPECTED_DIRECT_PACKAGES = {
     "base-files",
     "busybox",
     "ip-tiny",
+    "libustream-mbedtls",
     "procd",
     "rpcd",
     "rpcd-mod-ucode",
@@ -38,12 +39,14 @@ EXPECTED_ALLOWED_PACKAGES = {
     "libgcc",
     "libjson-c",
     "libjson-script",
+    "libmbedtls",
     "libnl-tiny",
     "libubox",
     "libubus",
     "libuci",
     "libucode",
     "libudebug",
+    "libustream-mbedtls",
     "netifd",
     "openwrt-keyring",
     "procd",
@@ -136,7 +139,7 @@ class RescueConfigTests(unittest.TestCase):
         self.assertEqual(DIRECT_PACKAGES, EXPECTED_DIRECT_PACKAGES)
         self.assertEqual(ALLOWED_PACKAGES, EXPECTED_ALLOWED_PACKAGES)
         self.assertLessEqual(DIRECT_PACKAGES, ALLOWED_PACKAGES)
-        self.assertEqual(len(ALLOWED_PACKAGES), 36)
+        self.assertEqual(len(ALLOWED_PACKAGES), 38)
 
     def test_prepare_selects_embedded_gzip_initramfs(self):
         lines = prepare_config(self.base_config())
