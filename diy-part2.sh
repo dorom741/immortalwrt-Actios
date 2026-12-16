@@ -157,7 +157,10 @@ if [ "${JZ07UV10_RESCUE:-0}" = "1" ]; then
     fi
   }
 
-  set_config_value .config CONFIG_TARGET_ROOTFS_INITRAMFS y
+  # initramfs 必须内嵌并使用 gzip；包裁剪在第一次 make defconfig 后执行，
+  # 这样才能看到并关闭 feeds 中所有默认启用的包。
+  python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
+    prepare --config .config
 
   # CONFIG_USB_CONFIGFS 会暴露一组 USB_CONFIGFS_* 子选项。只写父选项会让
   # 这些子选项在无 TTY 的 CI 中成为 NEW，syncconfig 随后因等待输入而失败。

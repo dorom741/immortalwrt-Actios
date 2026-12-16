@@ -22,7 +22,7 @@ start() {
 	mkdir -p "$CONFIGFS"
 	if ! grep -qs " $CONFIGFS configfs " /proc/mounts; then
 		mount -t configfs none "$CONFIGFS" || {
-			logger -t jz07uv10-rescue "cannot mount configfs"
+			logger -t jz07uv10-rescue "cannot mount configfs" || true
 			return 1
 		}
 	fi
@@ -33,7 +33,7 @@ start() {
 		break
 	done
 	[ -n "$UDC" ] || {
-		logger -t jz07uv10-rescue "no USB device controller found"
+		logger -t jz07uv10-rescue "no USB device controller found" || true
 		return 1
 	}
 
@@ -78,7 +78,7 @@ start() {
 	fi
 	if [ -z "$bound" ]; then
 		printf '%s\n' "$UDC" > "$G/UDC" || {
-			logger -t jz07uv10-rescue "failed to bind gadget to $UDC"
+			logger -t jz07uv10-rescue "failed to bind gadget to $UDC" || true
 			return 1
 		}
 	fi
@@ -89,12 +89,12 @@ start() {
 		i=$((i + 1))
 	done
 	[ -e /sys/class/net/usb0 ] || {
-		logger -t jz07uv10-rescue "RNDIS interface usb0 did not appear"
+		logger -t jz07uv10-rescue "RNDIS interface usb0 did not appear" || true
 		return 1
 	}
 
 	ip link set dev usb0 up || return 1
 	ip address show dev usb0 | grep -q '192\.168\.77\.1/24' ||
 		ip address add 192.168.77.1/24 dev usb0 || return 1
-	logger -t jz07uv10-rescue "RNDIS ready on 192.168.77.1/24 (host: 192.168.77.2)"
+	logger -t jz07uv10-rescue "RNDIS ready on 192.168.77.1/24 (host: 192.168.77.2)" || true
 }

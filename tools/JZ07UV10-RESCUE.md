@@ -4,12 +4,17 @@
 
 ## 构建
 
-在 GitHub Actions 的 `Build_高通410系列` 工作流中选择 `jz07uv10-rescue`。工作流使用 `jz07uv10.config` 作为基础配置，只在本次构建启用 `TARGET_ROOTFS_INITRAMFS`、USB configfs/RNDIS 和救援启动参数。成功后下载 `JZ07U_V10_initramfs_rescue*` artifact。
+在 GitHub Actions 的 `Build_高通410系列` 工作流中选择 `jz07uv10-rescue`。工作流以 `jz07uv10.config` 为基础，随后执行两阶段 Kconfig 处理：第一次 `make defconfig` 展开 feeds 的全部默认包，救援裁剪器关闭 LuCI、代理、基带/WCNSS 固件、调制解调器等无关包，第二次 `make defconfig` 只恢复救援白名单的传递依赖。initramfs 使用内嵌 gzip 压缩，并启用 USB configfs/RNDIS 与救援启动参数。成功后下载 `JZ07U_V10_initramfs_rescue*` artifact。
 
 生成文件：
 
-- `jz07uv10-initramfs-rescue-boot.img`：Android boot header v0，FDT 放入 second 区，cmdline 不含 p23 root。
+- `jz07uv10-initramfs-rescue-boot.img`：Android boot header v0，FDT 放入 second 区，cmdline 不含 p23 root；最终大小必须严格小于 U-Boot 的 32 MiB `fastboot boot` 下载上限。
+- `BUILD-MANIFEST.txt`：原始/压缩 initramfs、压缩内核、DTB、Android boot 镜像各部分大小及下载余量。
 - `SHA256SUMS`：镜像校验值。
+
+只有打包步骤成功时才会发布正式 `JZ07U_V10_initramfs_rescue*` artifact；失败时仅发布带 `-diagnostic-failed` 后缀的诊断 artifact，避免下游把失败产物误认为可刷写镜像。
+
+裁剪后的 rootfs 采用经审查的精确 36 包依赖闭包，保留 busybox/procd、`ip-tiny`/UCI、RNDIS、watchdog、uhttpd 与 rpcd/ubus 基础组件，不包含完整 LuCI、代理插件、基带/WCNSS 固件、SSH、ADB、opkg 或常规防火墙/DNS 套件。第二次 `make defconfig` 后若实际包集与允许闭包不完全一致，CI 会直接失败。当前 uhttpd 会在救援启动早期被显式禁用，避免在 Web Failsafe 尚未实现时意外暴露无认证 HTTP 服务；当前闭包也不包含 TLS provider，不能宣称已支持 HTTPS。
 
 ## 远端 USB 观察
 

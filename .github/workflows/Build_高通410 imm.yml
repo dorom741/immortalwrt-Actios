@@ -78,6 +78,10 @@ jobs:
       run: |
         chmod 755 ./scripts/show_hardware_info.sh
         ./scripts/show_hardware_info.sh
+
+    - name: Test JZ07U rescue helpers
+      if: ${{ github.event.inputs.profile == 'jz07uv10-rescue' }}
+      run: python3 -m unittest discover -s tests -v
   
     - name: Free Disk Space (Ubuntu)
       uses: jlumbroso/free-disk-space@main
@@ -247,9 +251,20 @@ jobs:
       
     - name: Config defconfig
       id: config
+      env:
+        PROFILE: ${{ github.event.inputs.profile }}
       run: |
-       cd openwrt
-       make defconfig
+        cd openwrt
+        make defconfig
+        if [ "$PROFILE" = "jz07uv10-rescue" ]; then
+          # 第一次 defconfig 会展开 feeds 中的全部默认包；裁剪后再跑一次，
+          # 让 Kconfig 只恢复救援白名单的传递依赖。
+          python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
+            prune --config .config
+          make defconfig
+          python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
+            validate --config .config
+        fi
        
     - name: Download package
       id: package
@@ -289,6 +304,7 @@ jobs:
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
 
     - name: Package JZ07U initramfs rescue image
+      id: rescue_package
       if: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && steps.compile.outputs.status == 'success' && !cancelled() }}
       shell: bash
       run: |
@@ -297,6 +313,23 @@ jobs:
         TARGET_DIR="$OPENWRT_ROOT/bin/targets/msm89xx/msm8916"
         RESCUE_DIR="$TARGET_DIR/jz07uv10-rescue"
         mkdir -p "$RESCUE_DIR"
+
+        ensure_report() {
+          if [[ ! -s "$RESCUE_DIR/BUILD-MANIFEST.txt" ]]; then
+            printf 'report_version=1\nstatus=error\n' \
+              > "$RESCUE_DIR/BUILD-MANIFEST.txt"
+          fi
+        }
+        cleanup() {
+          local status=$?
+          ensure_report
+          rm -f "$RESCUE_DIR/template.boot.img"
+          exit "$status"
+        }
+        trap cleanup EXIT
+        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-RESCUE.md" "$RESCUE_DIR/"
+        rm -f "$RESCUE_DIR/jz07uv10-initramfs-rescue-boot.img" \
+          "$RESCUE_DIR/SHA256SUMS" "$RESCUE_DIR/BUILD-MANIFEST.txt"
 
         shopt -s nullglob
         KERNELS=("$TARGET_DIR"/*openstick-jz07uv10-initramfs-kernel.bin)
@@ -319,15 +352,55 @@ jobs:
           echo "::error::最终内核配置不存在: $KERNEL_DIR/.config"
           exit 1
         }
+        RAW_CPIO="$KERNEL_DIR/usr/initramfs_data.cpio"
+        COMPRESSED_INITRAMFS="$KERNEL_DIR/usr/initramfs_inc_data"
+        [[ -s "$RAW_CPIO" ]] || {
+          echo "::error::未找到未压缩 initramfs cpio: $RAW_CPIO"
+          exit 1
+        }
+        [[ -s "$COMPRESSED_INITRAMFS" ]] || {
+          echo "::error::未找到压缩 initramfs payload: $COMPRESSED_INITRAMFS"
+          exit 1
+        }
+        echo "rescue_template_size=$(stat -c %s "${TEMPLATES[0]}")"
+        echo "rescue_kernel_artifact_size=$(stat -c %s "${KERNELS[0]}")"
+        echo "rescue_raw_cpio_size=$(stat -c %s "$RAW_CPIO")"
+        echo "rescue_compressed_initramfs_size=$(stat -c %s "$COMPRESSED_INITRAMFS")"
+        gzip -t "$COMPRESSED_INITRAMFS"
 
+        set +e
         python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_rescue_boot.py" \
           --template "$RESCUE_DIR/template.boot.img" \
           --kernel "${KERNELS[0]}" \
           --kernel-config "$KERNEL_DIR/.config" \
+          --initramfs-cpio "$RAW_CPIO" \
+          --initramfs-payload "$COMPRESSED_INITRAMFS" \
+          --report "$RESCUE_DIR/BUILD-MANIFEST.txt" \
           --output "$RESCUE_DIR/jz07uv10-initramfs-rescue-boot.img"
-        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-RESCUE.md" "$RESCUE_DIR/"
-        (cd "$RESCUE_DIR" && sha256sum jz07uv10-initramfs-rescue-boot.img > SHA256SUMS)
-        rm -f "$RESCUE_DIR/template.boot.img"
+        package_status=$?
+        set -e
+        if [[ ! -s "$RESCUE_DIR/BUILD-MANIFEST.txt" ]]; then
+          printf 'report_version=1\nstatus=error\n' > "$RESCUE_DIR/BUILD-MANIFEST.txt"
+        fi
+        if [[ "$package_status" -eq 0 ]]; then
+          rescue_size="$(stat -c %s \
+            "$RESCUE_DIR/jz07uv10-initramfs-rescue-boot.img")"
+          if (( rescue_size >= 32 * 1024 * 1024 )); then
+            echo "::error::rescue image is not strictly below 32 MiB: $rescue_size"
+            package_status=1
+          fi
+          if ! grep -qx 'status=ok' "$RESCUE_DIR/BUILD-MANIFEST.txt"; then
+            echo "::error::rescue build manifest does not report status=ok"
+            package_status=1
+          fi
+        fi
+        if [[ "$package_status" -eq 0 && \
+              -s "$RESCUE_DIR/jz07uv10-initramfs-rescue-boot.img" ]]; then
+          (cd "$RESCUE_DIR" && sha256sum jz07uv10-initramfs-rescue-boot.img > SHA256SUMS)
+        else
+          rm -f "$RESCUE_DIR/SHA256SUMS"
+        fi
+        exit "$package_status"
 
     - name: Get kernel version
       run: |
@@ -534,10 +607,20 @@ jobs:
 
     - name: Upload JZ07U rescue boot artifact
       uses: actions/upload-artifact@main
-      if: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && steps.compile.outputs.status == 'success' && !cancelled() }}
+      if: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && steps.rescue_package.outcome == 'success' && !cancelled() }}
       with:
         name: JZ07U_V10_initramfs_rescue${{ env.FILE_DATE }}
         path: openwrt/bin/targets/msm89xx/msm8916/jz07uv10-rescue/
+
+    - name: Upload JZ07U rescue diagnostic artifact
+      uses: actions/upload-artifact@main
+      if: ${{ always() && github.event.inputs.profile == 'jz07uv10-rescue' && steps.rescue_package.outcome == 'failure' && !cancelled() }}
+      with:
+        name: JZ07U_V10_initramfs_rescue-diagnostic-failed${{ env.FILE_DATE }}
+        path: |
+          openwrt/bin/targets/msm89xx/msm8916/jz07uv10-rescue/BUILD-MANIFEST.txt
+          openwrt/bin/targets/msm89xx/msm8916/jz07uv10-rescue/JZ07UV10-RESCUE.md
+        if-no-files-found: warn
 
     - name: Generate release tag
       id: tag

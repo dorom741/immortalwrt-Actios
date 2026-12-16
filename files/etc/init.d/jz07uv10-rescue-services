@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+# Keep the temporary rescue image's HTTP server disabled until an explicit
+# Web Failsafe service is implemented and configured.  The uhttpd/rpcd base
+# packages remain installed so that service can be added without changing the
+# initramfs package set.
+
+START=04
+
+is_rescue_boot() {
+	case " $(cat /proc/cmdline 2>/dev/null) " in
+		*" jz07uv10_rescue=1 "*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+start() {
+	is_rescue_boot || return 0
+
+	if [ -x /etc/init.d/uhttpd ]; then
+		# Set the package default off as well as removing its rc.d link, so a
+		# service list captured before this early boot script still cannot
+		# start an unauthenticated HTTP listener.
+		uci -q set uhttpd.main.enabled=0 || true
+		uci -q commit uhttpd || true
+		/etc/init.d/uhttpd stop 2>/dev/null || true
+		/etc/init.d/uhttpd disable || true
+		# Fail closed even if rc.common could not remove the link itself.
+		rm -f /etc/rc.d/S??uhttpd /etc/rc.d/K??uhttpd
+	fi
+}
