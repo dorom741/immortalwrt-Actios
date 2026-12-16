@@ -50,6 +50,11 @@ if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
     cp "$LIBFFI_OVERLAY" package/libs/libffi/Makefile || exit 1
   fi
 
+  # JZ07U_V10 专用基带固件包（基带取自本机原厂 NON-HLOS 备份）
+  mkdir -p package/firmware/qcom-firmware-jz07uv10
+  cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
+fi
+
 # 添加 JZ07U_V10 设备支持（DTS + device profile）
 # 注入失败必须中断脚本：否则 patch 上下文漂移时 profile 不会被写入，
 # make defconfig 会静默把 DEVICE_openstick-jz07uv10 裁掉，CI 却"成功"产出
@@ -64,11 +69,6 @@ grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
 	echo "错误：JZ07U_V10 profile 注入失败（patch 未生效）" >&2
 	exit 1
 }
-
-# JZ07U_V10 专用基带固件包（基带取自本机原厂 NON-HLOS 备份）
-mkdir -p package/firmware/qcom-firmware-jz07uv10
-cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
-fi
 
 # 打开 PM8916 电池/充电驱动（内核 6.12 / 6.18 主线均已含驱动本体，只是 config 没开）
 # 同时修正 mf32 / mf601 的 PM8916 充电与 BMS 节点：

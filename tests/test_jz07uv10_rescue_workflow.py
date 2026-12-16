@@ -50,16 +50,42 @@ class RescueWorkflowTests(unittest.TestCase):
     def test_rescue_profile_skips_custom_feed_packages(self):
         guard = 'if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then'
         theme = "git clone --depth=1 --branch luci-theme-liquid-v1.0-r22"
+        libffi = 'LIBFFI_OVERLAY="$GITHUB_WORKSPACE/package-overlay/libs/libffi/Makefile"'
         firmware = "mkdir -p package/firmware/qcom-firmware-jz07uv10"
 
         guard_start = self.diy_part2.index(guard)
         theme_start = self.diy_part2.index(theme)
+        libffi_start = self.diy_part2.index(libffi)
         firmware_start = self.diy_part2.index(firmware)
         guard_end = self.diy_part2.index("\nfi\n", firmware_start)
 
         self.assertLess(guard_start, theme_start)
-        self.assertLess(theme_start, firmware_start)
+        self.assertLess(theme_start, libffi_start)
+        self.assertLess(libffi_start, firmware_start)
         self.assertLess(firmware_start, guard_end)
+
+    def test_rescue_profile_keeps_device_profile_injection(self):
+        guard = 'if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then'
+        firmware = "mkdir -p package/firmware/qcom-firmware-jz07uv10"
+        dts = (
+            'cp "$GITHUB_WORKSPACE/dts/msm8916-thwc-jz07uv10.dts" '
+            "target/linux/msm89xx/dts/"
+        )
+        device_patch = (
+            'patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/'
+            'msm89xx-add-jz07uv10-device.patch"'
+        )
+
+        guard_start = self.diy_part2.index(guard)
+        firmware_start = self.diy_part2.index(firmware)
+        guard_end = self.diy_part2.index("\nfi\n", firmware_start)
+        dts_start = self.diy_part2.index(dts)
+        patch_start = self.diy_part2.index(device_patch)
+
+        self.assertLess(guard_start, firmware_start)
+        self.assertLess(firmware_start, guard_end)
+        self.assertLess(guard_end, dts_start)
+        self.assertLess(dts_start, patch_start)
 
 
 if __name__ == "__main__":
