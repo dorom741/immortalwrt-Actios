@@ -165,6 +165,7 @@ jobs:
       run: cp -r files openwrt/files
 
     - name: Load custom feeds
+      if: ${{ github.event.inputs.profile != 'jz07uv10-rescue' }}
       run: |
         [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
         chmod +x $DIY_P1_SH
@@ -173,14 +174,17 @@ jobs:
         
 
     - name: Update feeds
+      if: ${{ github.event.inputs.profile != 'jz07uv10-rescue' }}
       run: cd openwrt && ./scripts/feeds update -a
 
     - name: Remove conflicting packages from smpackage
+      if: ${{ github.event.inputs.profile != 'jz07uv10-rescue' }}
       run: |
         # 删除 small-package 中与系统冲突的包，避免编译报错（官方推荐操作）
         rm -rf openwrt/feeds/smpackage/{base-files,dnsmasq,firewall*,fullconenat,libnftnl,nftables,ppp,opkg,ucl,upx,vsftpd*,miniupnpd-iptables,wireless-regdb}
 
     - name: Install feeds
+      if: ${{ github.event.inputs.profile != 'jz07uv10-rescue' }}
       run: cd openwrt && ./scripts/feeds install -a -f
 
     - name: Load custom configuration
@@ -255,9 +259,17 @@ jobs:
         PROFILE: ${{ github.event.inputs.profile }}
       run: |
         cd openwrt
+        if [ "$PROFILE" = "jz07uv10-rescue" ]; then
+          # 救援包集必须只来自 OpenWrt 核心；feed 的默认包和伪包选项会
+          # 通过 Kconfig select 重新引入无关依赖。
+          if [ -e package/feeds ] || [ -L package/feeds ]; then
+            echo "::error::rescue build must not contain installed feed packages"
+            exit 1
+          fi
+        fi
         make defconfig
         if [ "$PROFILE" = "jz07uv10-rescue" ]; then
-          # 第一次 defconfig 会展开 feeds 中的全部默认包；裁剪后再跑一次，
+          # 第一次 defconfig 展开核心包默认项；裁剪后再跑一次，
           # 让 Kconfig 只恢复救援白名单的传递依赖。
           python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
             prune --config .config

@@ -31,21 +31,24 @@ sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/M
 # git clone https://github.com/lkiuyu/luci-app-temp-status package/luci-app-temp-status
 # git clone https://github.com/lkiuyu/DbusSmsForwardCPlus package/DbusSmsForwardCPlus
 
-# 添加 Liquid LuCI 主题；固定版本并与 Argon 共存
-git clone --depth=1 --branch luci-theme-liquid-v1.0-r22 https://github.com/zzsj0928/luci-theme-liquid.git package/luci-theme-liquid
-patch -d package/luci-theme-liquid -p1 < "$GITHUB_WORKSPACE/patches/luci-theme-liquid-preserve-selection.patch"
+# 救援 rootfs 只依赖 OpenWrt 核心包；不引入任何 feed 或自定义 feed 包，
+# 避免 feed 的默认包/伪包选项（如 LuCI TLS provider）重新选中无关依赖。
+if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
+  # 添加 Liquid LuCI 主题；固定版本并与 Argon 共存
+  git clone --depth=1 --branch luci-theme-liquid-v1.0-r22 https://github.com/zzsj0928/luci-theme-liquid.git package/luci-theme-liquid
+  patch -d package/luci-theme-liquid -p1 < "$GITHUB_WORKSPACE/patches/luci-theme-liquid-preserve-selection.patch"
 
-# 兼容旧核心源码：libffi 已从 packages feed 迁入核心仓库；无原生定义时补齐
-# 来源：openwrt/openwrt 9b835ec6264f3364a22a9c67909f16bf5e5328d1
-if [ ! -f package/libs/libffi/Makefile ]; then
-  LIBFFI_OVERLAY="$GITHUB_WORKSPACE/package-overlay/libs/libffi/Makefile"
-  if [ ! -f "$LIBFFI_OVERLAY" ]; then
-    echo "错误：缺少 libffi 包定义：$LIBFFI_OVERLAY" >&2
-    exit 1
+  # 兼容旧核心源码：libffi 已从 packages feed 迁入核心仓库；无原生定义时补齐
+  # 来源：openwrt/openwrt 9b835ec6264f3364a22a9c67909f16bf5e5328d1
+  if [ ! -f package/libs/libffi/Makefile ]; then
+    LIBFFI_OVERLAY="$GITHUB_WORKSPACE/package-overlay/libs/libffi/Makefile"
+    if [ ! -f "$LIBFFI_OVERLAY" ]; then
+      echo "错误：缺少 libffi 包定义：$LIBFFI_OVERLAY" >&2
+      exit 1
+    fi
+    mkdir -p package/libs/libffi || exit 1
+    cp "$LIBFFI_OVERLAY" package/libs/libffi/Makefile || exit 1
   fi
-  mkdir -p package/libs/libffi || exit 1
-  cp "$LIBFFI_OVERLAY" package/libs/libffi/Makefile || exit 1
-fi
 
 # 添加 JZ07U_V10 设备支持（DTS + device profile）
 # 注入失败必须中断脚本：否则 patch 上下文漂移时 profile 不会被写入，
@@ -65,6 +68,7 @@ grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
 # JZ07U_V10 专用基带固件包（基带取自本机原厂 NON-HLOS 备份）
 mkdir -p package/firmware/qcom-firmware-jz07uv10
 cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
+fi
 
 # 打开 PM8916 电池/充电驱动（内核 6.12 / 6.18 主线均已含驱动本体，只是 config 没开）
 # 同时修正 mf32 / mf601 的 PM8916 充电与 BMS 节点：
@@ -158,7 +162,7 @@ if [ "${JZ07UV10_RESCUE:-0}" = "1" ]; then
   }
 
   # initramfs 必须内嵌并使用 gzip；包裁剪在第一次 make defconfig 后执行，
-  # 这样才能看到并关闭 feeds 中所有默认启用的包。
+  # 这样才能看到并关闭核心包中的全部非救援默认项。
   python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
     prepare --config .config
 

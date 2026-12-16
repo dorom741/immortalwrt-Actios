@@ -9,8 +9,10 @@ only the direct packages needed by the rescue rootfs; OpenWrt's dependency
 defconfig``.  The final configuration must match the reviewed allowlist
 exactly, so unexpected upstream dependencies fail closed.
 
-Run ``prepare`` before the first ``make defconfig``, ``prune`` after it, then
-run ``make defconfig`` once more and finally run ``validate``.
+The rescue workflow must use OpenWrt core packages only: feed package
+options can select unrelated dependencies even when their parent package is
+disabled.  Run ``prepare`` before the first ``make defconfig``, ``prune`` after
+it, then run ``make defconfig`` once more and finally run ``validate``.
 """
 
 from __future__ import annotations
