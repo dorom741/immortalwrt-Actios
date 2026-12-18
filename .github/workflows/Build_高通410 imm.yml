@@ -50,6 +50,11 @@ on:
         required: false
         default: ''
         type: string
+      probe:
+        description: ' ↓ 内核启动阶段标记插桩（诊断用，改动内核行为，勿用于发布）↓ '
+        required: false
+        default: false
+        type: boolean
 
 env:
   REPO_URL: https://github.com/${{ github.event.inputs.upstream }}
@@ -58,6 +63,7 @@ env:
   CONFIG_FILE: ${{ format('config/{0}.config', github.event.inputs.profile == 'jz07uv10-rescue' && 'jz07uv10' || github.event.inputs.profile) }}
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
+  JZ07UV10_PROBE: ${{ github.event.inputs.probe == true && '1' || '0' }}
   JZ07UV10_RESCUE: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && '1' || '0' }}
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
@@ -423,6 +429,39 @@ jobs:
           KERNEL_VER="未知"
         fi
         echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
+
+    # 插桩轮需要单独拿到内核 Image 与设备 DTB：CI 产线的 boot.img 是
+    # lk2nd+qhypstub+OS boot 三合一，且 OS boot 的 second_size=0（无 DTB），
+    # 不能直接刷入 p22。诊断镜像必须由 kernel Image + DTB 在本地重新 repack。
+    #
+    # 路径用 find 定位，不写死：DTB 由 OpenWrt 的 Image/BuildDTB 宏编到
+    # \$(KDIR)/image-<设备名>.dtb（build_dir/.../linux-6.12.85/ 下），
+    # 但不同 OpenWrt 版本的落点可能不同，写死路径容易静默漏传。
+    - name: Collect probe kernel and DTB
+      if: ${{ env.JZ07UV10_PROBE == '1' && steps.compile.outputs.status == 'success' && !cancelled() }}
+      run: |
+        set -euo pipefail
+        PROBE_DIR="$GITHUB_WORKSPACE/probe-out"
+        rm -rf "$PROBE_DIR"; mkdir -p "$PROBE_DIR"
+
+        IMG=$(find /mnt/openwrt/build_dir -type f -path '*/linux-*/arch/arm64/boot/Image' -print -quit)
+        DTB=$(find /mnt/openwrt/build_dir -type f -name 'image-msm8916-thwc-jz07uv10.dtb' -print -quit)
+        [ -n "$IMG" ] || { echo "::error::找不到内核 Image"; exit 1; }
+        [ -n "$DTB" ] || { echo "::error::找不到设备 DTB"; exit 1; }
+
+        cp "$IMG" "$PROBE_DIR/Image"
+        cp "$DTB" "$PROBE_DIR/msm8916-thwc-jz07uv10.dtb"
+        ( cd "$PROBE_DIR" && sha256sum Image msm8916-thwc-jz07uv10.dtb > SHA256SUMS )
+        echo "kernel: $IMG"
+        echo "dtb:    $DTB"
+
+    - name: Upload probe kernel and DTB
+      if: ${{ env.JZ07UV10_PROBE == '1' && steps.compile.outputs.status == 'success' && !cancelled() }}
+      uses: actions/upload-artifact@main
+      with:
+        name: jz07uv10-probe-kernel
+        path: ${{ github.workspace }}/probe-out
+        include-hidden-files: true
 
 
     - name: Check space usage

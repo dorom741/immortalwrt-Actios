@@ -133,6 +133,33 @@ grep -q 'GCC_SDCC2_BCR' target/linux/msm89xx/dts/msm8916.dtsi || {
 	exit 1
 }
 
+# 内核启动阶段标记插桩（仅诊断用，默认关闭）。
+#
+# 内核在这块板子上会在打印任何东西之前就假死，因此无法从日志判断它死在哪一步。
+# 这个补丁在内核启动路径的 8 个位置往一个固定物理地址（0x8ef00000）写入递增的
+# 32-bit 魔数（0xA1000001..0xA1000008）；假死后经 fastboot 读回该地址，
+# 最后一个魔数就说明内核走到了哪一步。
+#
+# 补丁不是直接 patch 内核源码树（那时它还不存在），而是放进 OpenWrt 的平台
+# patch 目录，由 include/kernel.mk 的 PATCH_DIR 机制在 Kernel/Prepare 阶段
+# 自动应用（include/quilt.mk 的 PatchDir 宏按文件名排序依次应用）。
+#
+# 该补丁会改变内核行为，只用于诊断轮，绝不能进入发布镜像。
+if [ "${JZ07UV10_PROBE:-0}" = "1" ]; then
+  mkdir -p target/linux/msm89xx/patches-6.12
+  cp "$GITHUB_WORKSPACE/patches/jz07uv10-kernel-bootstage-probe-6.12.patch" \
+     target/linux/msm89xx/patches-6.12/
+  test -s target/linux/msm89xx/patches-6.12/jz07uv10-kernel-bootstage-probe-6.12.patch || {
+    echo "错误：插桩 patch 注入失败" >&2
+    exit 1
+  }
+  # 设备 DTS 必须同时保留标记页，否则分配器会把它当普通 RAM 用掉
+  grep -q 'jz07uv10-stage-probe@8ef00000' target/linux/msm89xx/dts/msm8916-thwc-jz07uv10.dts || {
+    echo "错误：插桩版缺少标记页的 reserved-memory 节点" >&2
+    exit 1
+  }
+fi
+
 # 独立 JZ07U rescue profile：只生成 initramfs 启动镜像，不改变常规固件配置。
 # 内核 gadget 配置必须内建；仅把 gc/adbd 软件包放入 rootfs 不会启用 configfs。
 if [ "${JZ07UV10_RESCUE:-0}" = "1" ]; then

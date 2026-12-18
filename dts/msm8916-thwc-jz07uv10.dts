@@ -28,6 +28,71 @@
 		charge-full-design-microamp-hours = <1500000>;
 		energy-full-design-microwatt-hours = <5550000>;
 	};
+
+	/*
+	 * ramoops: 512 KiB of DRAM for the kernel's persistent store.
+	 *
+	 * The kernel hangs before it produces any output on this board, so
+	 * a panic is lost with the hang.  With this region reserved, the
+	 * kernel writes its panic record here and the bootloader can read
+	 * it back over fastboot after the next reset.
+	 *
+	 * 0x8f000000 is chosen because it is outside every region that
+	 * either firmware uses:
+	 *
+	 *   - the modem reserved-memory pool (the wcnss/venus/mba/gps
+	 *     alloc-ranges) reaches up to 0x8e800000, so the region has to
+	 *     start above that or the kernel would hand it to a modem
+	 *     subsystem;
+	 *   - U-Boot's own code lives at 0x8f600000 (TEXT_BASE) and its
+	 *     LMB allocator only ever hands out memory below 0x94400000,
+	 *     so the region sits in the gap between them;
+	 *   - U-Boot's fastboot download buffer is at 0x94400000 (the
+	 *     LMB-allocated fastboot_addr_r), well clear of it.
+	 *
+	 * The region is 512 KiB, 2 MiB aligned, and marked no-map so that
+	 * it is excluded from the kernel's memblock allocator.
+	 *
+	 * The property names matter: this kernel reads "record-size" and
+	 * "console-size".  The "ramoops-size"/"ramoops-stride"/
+	 * "ramoops-panic-size" names belong to older kernels and are
+	 * silently ignored here, which would leave the driver with no
+	 * record size at all and no log to read back.
+	 */
+	reserved-memory {
+		ramoops: ramoops@8f000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x8f000000 0x0 0x80000>;
+			record-size = <0x20000>;
+			console-size = <0x20000>;
+			no-map;
+		};
+
+		/*
+		 * jz07uv10-stage-probe: one page holding the boot-stage
+		 * marker written by the diagnostic kernel patch
+		 * (patches/jz07uv10-kernel-bootstage-probe-6.12.patch).
+		 *
+		 * The page has to be reserved, otherwise the allocator
+		 * hands it out as ordinary RAM once the memory subsystem
+		 * comes up and the marker is overwritten before it can be
+		 * read back.
+		 *
+		 * Unlike ramoops this region is deliberately NOT marked
+		 * no-map: it stays in the linear mapping so that the kernel
+		 * can write it and U-Boot can read it back over fastboot
+		 * after a warm reset.  A no-map region is excluded from the
+		 * linear map and would fault on access.
+		 *
+		 * 0x8ef00000 is outside every region either firmware uses:
+		 * the modem reserved-memory pool reaches up to 0x8e800000,
+		 * U-Boot's own code lives at 0x8f600000 and its LMB
+		 * allocator only hands out memory below 0x94400000.
+		 */
+		jz07uv10-stage-probe@8ef00000 {
+			reg = <0x0 0x8ef00000 0x0 0x1000>;
+		};
+	};
 };
 
 /*
