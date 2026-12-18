@@ -29,13 +29,14 @@ index 25c08a0..45f0861 100644
  SYM_CODE_END(primary_entry)
  
 diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
-index 8185979..6707c31 100644
+index 8185979..25189d6 100644
 --- a/arch/arm64/kernel/setup.c
 +++ b/arch/arm64/kernel/setup.c
-@@ -32,9 +32,11 @@
+@@ -32,9 +32,12 @@
  #include <linux/sched/task.h>
  #include <linux/scs.h>
  #include <linux/mm.h>
++#include <linux/sizes.h>
 +#include <linux/jz07uv10_stage_probe.h>
  
  #include <asm/acpi.h>
@@ -44,7 +45,7 @@ index 8185979..6707c31 100644
  #include <asm/cpu.h>
  #include <asm/cputype.h>
  #include <asm/daifflags.h>
-@@ -289,8 +291,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+@@ -289,8 +292,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
  
  	early_fixmap_init();
  	early_ioremap_init();
@@ -56,7 +57,7 @@ index 8185979..6707c31 100644
  
  	/*
  	 * Initialise the static keys early as they may be enabled by the
-@@ -376,6 +381,50 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+@@ -376,6 +382,50 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
  	}
  }
  
@@ -82,7 +83,7 @@ index 8185979..6707c31 100644
 +void __init jz07uv10_stage_probe_init(void)
 +{
 +	jz07uv10_stage_probe_ptr = (void __iomem *)
-+		early_memremap(JZ07UV10_STAGE_PROBE_ADDR, S PAGE_SIZE);
++		early_memremap(JZ07UV10_STAGE_PROBE_ADDR, SZ_4K);
 +}
 +
 +/*
