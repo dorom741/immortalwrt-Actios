@@ -63,7 +63,10 @@ env:
   CONFIG_FILE: ${{ format('config/{0}.config', github.event.inputs.profile == 'jz07uv10-rescue' && 'jz07uv10' || github.event.inputs.profile) }}
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
-  JZ07UV10_PROBE: ${{ github.event.inputs.probe == true && '1' || '0' }}
+  # NOTE: github.event.inputs.* are always strings, so comparing
+  # "probe" against the boolean true would cast it to NaN and never
+  # match.  The typed inputs context is required for boolean inputs.
+  JZ07UV10_PROBE: ${{ inputs.probe && '1' || '0' }}
   JZ07UV10_RESCUE: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && '1' || '0' }}
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
