@@ -1,26 +1,24 @@
 diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
-index 25c08a0..45f0861 100644
+index 25c08a0d2..c98e016ce 100644
 --- a/arch/arm64/kernel/head.S
 +++ b/arch/arm64/kernel/head.S
-@@ -82,6 +82,12 @@
- 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
- 	 */
+@@ -84,6 +84,11 @@
  SYM_CODE_START(primary_entry)
-+	mov	x0, #0x8ef
-+	movk	x0, #0x0000, lsl #16	// x0 = 0x8ef00000, the marker address
+ 	bl	record_mmu_state
+ 	bl	preserve_boot_args
++	movz	x0, #0x8ef0, lsl #16	// x0 = 0x8ef00000, the marker address
 +	mov	w1, #0x0001
 +	movk	w1, #0xa100, lsl #16	// w1 = 0xa1000001
 +	str	w1, [x0]
 +	dsb	sy
- 	bl	record_mmu_state
- 	bl	preserve_boot_args
  
-@@ -126,6 +132,12 @@ SYM_CODE_START(primary_entry)
+ 	adrp	x1, early_init_stack
+ 	mov	sp, x1
+@@ -126,6 +131,11 @@ SYM_CODE_START(primary_entry)
  	 * the TCR will have been set.
  	 */
  	bl	__cpu_setup			// initialise processor
-+	mov	x0, #0x8ef
-+	movk	x0, #0x0000, lsl #16	// x0 = 0x8ef00000, the marker address
++	movz	x0, #0x8ef0, lsl #16	// x0 = 0x8ef00000, the marker address
 +	mov	w1, #0x0002
 +	movk	w1, #0xa100, lsl #16	// w1 = 0xa1000002
 +	str	w1, [x0]
@@ -29,10 +27,10 @@ index 25c08a0..45f0861 100644
  SYM_CODE_END(primary_entry)
  
 diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
-index 8185979..25189d6 100644
+index 8185979f0..ac07989b4 100644
 --- a/arch/arm64/kernel/setup.c
 +++ b/arch/arm64/kernel/setup.c
-@@ -32,9 +32,12 @@
+@@ -32,9 +32,14 @@
  #include <linux/sched/task.h>
  #include <linux/scs.h>
  #include <linux/mm.h>
@@ -40,12 +38,23 @@ index 8185979..25189d6 100644
 +#include <linux/jz07uv10_stage_probe.h>
  
  #include <asm/acpi.h>
++#include <asm/barrier.h>
++#include <asm/early_ioremap.h>
  #include <asm/fixmap.h>
 +#include <asm/memory.h>
  #include <asm/cpu.h>
  #include <asm/cputype.h>
  #include <asm/daifflags.h>
-@@ -289,8 +292,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+@@ -60,6 +65,8 @@ static struct resource *standard_resources;
+ phys_addr_t __fdt_pointer __initdata;
+ u64 mmu_enabled_at_boot __initdata;
+ 
++static bool jz07uv10_stage_probe_paging_ready;
++
+ /*
+  * Standard memory resources
+  */
+@@ -289,8 +296,15 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
  
  	early_fixmap_init();
  	early_ioremap_init();
@@ -54,99 +63,83 @@ index 8185979..25189d6 100644
  
  	setup_machine_fdt(__fdt_pointer);
 +	jz07uv10_stage_probe(0xA1000004);
++	if (jz07uv10_stage_probe_ptr) {
++		early_memunmap(jz07uv10_stage_probe_ptr, SZ_4K);
++		jz07uv10_stage_probe_ptr = NULL;
++	}
  
  	/*
  	 * Initialise the static keys early as they may be enabled by the
-@@ -376,6 +382,50 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+@@ -333,6 +347,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	arm64_memblock_init();
+ 
+ 	paging_init();
++	jz07uv10_stage_probe_paging_ready = true;
++	jz07uv10_stage_probe(0xA1000005);
+ 
+ 	acpi_table_upgrade();
+ 
+@@ -376,6 +392,36 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
  	}
  }
  
 +/*
-+ * The mapping of the marker page, established by
-+ * jz07uv10_stage_probe_init().
++ * The temporary mapping of the marker page, established by
++ * jz07uv10_stage_probe_init() and released after stage four.
 + */
-+void __iomem *jz07uv10_stage_probe_ptr;
++void *jz07uv10_stage_probe_ptr;
 +
-+/*
-+ * jz07uv10_stage_probe_init() - map the marker page for the stage probe
-+ *
-+ * The marker lives in DRAM that the kernel does not own.  It is reached
-+ * through a temporary fixmap mapping, which is valid from
-+ * early_ioremap_init() until early_ioremap_reset() later in setup_arch().
-+ *
-+ * early_memremap() is used rather than early_ioremap() because the latter
-+ * maps with FIXMAP_PAGE_IO, which is device memory: uncached and never
-+ * coherent with the CPU caches.  The marker has to survive a warm reset
-+ * and be read back by U-Boot over plain memory accesses, so it needs the
-+ * normal cacheable mapping.
-+ */
 +void __init jz07uv10_stage_probe_init(void)
 +{
-+	jz07uv10_stage_probe_ptr = (void __iomem *)
++	jz07uv10_stage_probe_ptr =
 +		early_memremap(JZ07UV10_STAGE_PROBE_ADDR, SZ_4K);
 +}
 +
-+/*
-+ * jz07uv10_stage_probe() - record how far the boot got
-+ *
-+ * @stage: the 32-bit magic identifying the stage
-+ *
-+ * Before paging_init() has run there is no linear mapping of DRAM yet, so
-+ * the marker is written through the fixmap window opened by
-+ * jz07uv10_stage_probe_init().  Afterwards the linear map covers the whole
-+ * of DRAM and the physical address can be translated directly.
-+ */
-+void __init jz07uv10_stage_probe(u32 stage)
++/* Keep this helper in .ref.text: stage eight runs after free_initmem(). */
++__ref void jz07uv10_stage_probe(u32 stage)
 +{
-+	if (jz07uv10_stage_probe_ptr)
-+		writel(stage, jz07uv10_stage_probe_ptr);
-+	else
-+		writel(stage, (void __iomem *)__phys_to_virt(JZ07UV10_STAGE_PROBE_ADDR));
-+}
++	void *addr;
 +
++	if (jz07uv10_stage_probe_ptr)
++		addr = jz07uv10_stage_probe_ptr;
++	else if (jz07uv10_stage_probe_paging_ready)
++		addr = (void *)__phys_to_virt(JZ07UV10_STAGE_PROBE_ADDR);
++	else
++		return;
++
++	writel(stage, (void __iomem *)addr);
++	dcache_clean_poc((unsigned long)addr,
++			 (unsigned long)addr + sizeof(stage));
++	dsb(sy);
++}
 +
  static inline bool cpu_can_disable(unsigned int cpu)
  {
  #ifdef CONFIG_HOTPLUG_CPU
 diff --git a/include/linux/jz07uv10_stage_probe.h b/include/linux/jz07uv10_stage_probe.h
 new file mode 100644
-index 0000000..ac16f08
+index 000000000..02940871c
 --- /dev/null
 +++ b/include/linux/jz07uv10_stage_probe.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,16 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
-+/*
-+ * Boot-stage markers for locating a kernel hang on the JZ07U_V10.
-+ *
-+ * The kernel hangs before it prints anything, so the only way to tell how
-+ * far the boot got is to look at a magic value left in DRAM.  The value is
-+ * written at a handful of points of the early boot sequence and read back
-+ * over fastboot after the next reset.
-+ *
-+ * This is a diagnostic aid.  It changes kernel behaviour and must not be
-+ * enabled in a released image.
-+ */
 +#ifndef _LINUX_JZ07UV10_STAGE_PROBE_H
 +#define _LINUX_JZ07UV10_STAGE_PROBE_H
 +
++#include <linux/init.h>
 +#include <linux/io.h>
 +#include <linux/types.h>
 +
-+/*
-+ * The marker address.  It is above the modem reserved-memory pool (which
-+ * reaches 0x8e800000) and below U-Boot's own code (0x8f600000), and it does
-+ * not overlap the ramoops region at 0x8f000000.
-+ */
 +#define JZ07UV10_STAGE_PROBE_ADDR	0x8ef00000UL
 +
 +void __init jz07uv10_stage_probe_init(void);
-+void __init jz07uv10_stage_probe(u32 stage);
++void jz07uv10_stage_probe(u32 stage);
 +
-+extern void __iomem *jz07uv10_stage_probe_ptr;
++extern void *jz07uv10_stage_probe_ptr;
 +
-+#endif /* _LINUX_JZ07UV10_STAGE_PROBE_H */
++#endif
 diff --git a/init/main.c b/init/main.c
-index 821df1f..6e1909b 100644
+index 821df1f05..5340b36d8 100644
 --- a/init/main.c
 +++ b/init/main.c
 @@ -25,6 +25,7 @@
@@ -157,24 +150,23 @@ index 821df1f..6e1909b 100644
  #include <linux/initrd.h>
  #include <linux/memblock.h>
  #include <linux/acpi.h>
-@@ -916,6 +917,7 @@ void start_kernel(void)
- {
- 	char *command_line;
- 	char *after_dashes;
+@@ -974,6 +975,7 @@ void start_kernel(void)
+ 	sort_main_extable();
+ 	trap_init();
+ 	mm_core_init();
 +	jz07uv10_stage_probe(0xA1000006);
+ 	poking_init();
+ 	ftrace_init();
  
- 	set_task_stack_end_magic(&init_task);
- 	smp_setup_processor_id();
-@@ -1503,6 +1505,8 @@ static int __ref kernel_init(void *unused)
+@@ -1502,6 +1504,7 @@ static int __ref kernel_init(void *unused)
+ 	rcu_end_inkernel_boot();
  
  	do_sysctl_args();
- 
 +	jz07uv10_stage_probe(0xA1000008);
-+
+ 
  	if (ramdisk_execute_command) {
  		ret = run_init_process(ramdisk_execute_command);
- 		if (!ret)
-@@ -1590,6 +1594,7 @@ static noinline void __init kernel_init_freeable(void)
+@@ -1590,6 +1593,7 @@ static noinline void __init kernel_init_freeable(void)
  	page_alloc_init_late();
  
  	do_basic_setup();
@@ -182,23 +174,3 @@ index 821df1f..6e1909b 100644
  
  	kunit_run_all_tests();
  
-diff --git a/mm/mm_init.c b/mm/mm_init.c
-index 624c1f9..4d57acf 100644
---- a/mm/mm_init.c
-+++ b/mm/mm_init.c
-@@ -15,6 +15,7 @@
- #include <linux/sched.h>
- #include <linux/mman.h>
- #include <linux/memblock.h>
-+#include <linux/jz07uv10_stage_probe.h>
- #include <linux/page-isolation.h>
- #include <linux/padata.h>
- #include <linux/nmi.h>
-@@ -2635,6 +2636,7 @@ static void __init mem_init_print_info(void)
-  */
- void __init mm_core_init(void)
- {
-+	jz07uv10_stage_probe(0xA1000005);
- 	/* Initializations relying on SMP setup */
- 	BUILD_BUG_ON(MAX_ZONELISTS > 2);
- 	build_all_zonelists(NULL);

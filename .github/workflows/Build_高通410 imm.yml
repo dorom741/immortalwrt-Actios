@@ -70,7 +70,7 @@ env:
   JZ07UV10_RESCUE: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && '1' || '0' }}
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
-  UPLOAD_RELEASE: true
+  UPLOAD_RELEASE: ${{ inputs.probe && 'false' || 'true' }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -742,7 +742,7 @@ jobs:
         prerelease: false
 
     - name: Delete old workflow runs via GitHub API
-      if: always()
+      if: ${{ always() && env.JZ07UV10_PROBE != '1' }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         RETAIN_DAYS: 7
