@@ -13,7 +13,7 @@ index 2d3f65a..9d60f1e 100644
 @@ -111,0 +112,12 @@ TARGET_DEVICES += openstick-jz02v10
 +define Device/openstick-jz07uv10
 +  $(Device/msm8916)
-+  CMDLINE := "earlycon console=tty0 console=ttyMSM0,115200 root=/dev/mmcblk0p23 rw rootwait"
++  CMDLINE := "earlycon=msm_serial_dm,0x078b0000 console=ttyMSM0,115200 root=/dev/mmcblk0p23 rw rootwait"
 +  MKBOOTIMG_OPTS := --base 0x80000000
 +  DEVICE_VENDOR := Zhihe
 +  DEVICE_MODEL := OpenStick JZ07U_V10
