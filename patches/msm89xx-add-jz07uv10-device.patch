@@ -1,3 +1,18 @@
+# JZ07U_V10 (openstick-jz07uv10) kernel command line: what it is and why.
+#
+# - The bare `earlycon` relied on the DT stdout-path scan. console=ttyMSM0,...
+#   sets console_set_on_cmdline, which makes of_console_check() return false,
+#   so the DT stdout-path is not consulted at all. Name the driver and the
+#   UART2 address explicitly instead: earlycon=msm_serial_dm,0x078b0000.
+# - console=tty0 was dropped: this board has no display, tty0 needs a
+#   framebuffer, its registration is bound to fail, and it may disturb the
+#   ttyMSM console registration.
+# - root=/dev/mmcblk0p23 is unchanged and must not move.
+# - Known issue, do NOT "fix" it by editing the cmdline: Linux 6.12's
+#   msm_serial_early_write_dm() hardcodes is_uartdm = true and writes TX at
+#   0x78b0070, while MSM8916 BLSP1 is in QUP layout with TX at 0x100. The
+#   kernel side is therefore expected to stay silent until the driver gets a
+#   QUP-aware early writer. Keep the explicit earlycon and keep tty0 out.
 diff --git a/target/linux/msm89xx/image/Makefile b/target/linux/msm89xx/image/Makefile
 index 136ec84..304fd32 100644
 --- a/target/linux/msm89xx/image/Makefile

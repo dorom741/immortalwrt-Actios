@@ -14,34 +14,48 @@ EXPECTED = (
     "root=/dev/mmcblk0p23 rw rootwait"
 )
 
+DIFF_META = ("diff --git ", "index ", "--- ", "+++ ", "@@")
+
 
 class CmdlineTest(unittest.TestCase):
     def setUp(self):
-        self.text = PATCH.read_text(encoding="utf-8")
+        text = PATCH.read_text(encoding="utf-8")
+        # Leading `#` comment lines describe the change; only the diff is applied.
+        self.diff = text[text.index("diff --git "):]
+
+    def _applied_text(self):
+        """What the patch leaves in the target file: added and context lines only."""
+        lines = []
+        for line in self.diff.splitlines():
+            if line.startswith(DIFF_META) or line.startswith("-"):
+                continue
+            if line.startswith(("+", " ")):
+                lines.append(line[1:])
+        return "\n".join(lines)
 
     def _profile_block(self):
         match = re.search(
-            r"define Device/openstick-jz07uv10\n(.*?)endef",
-            self.text,
-            re.DOTALL,
+            r"define Device/openstick-jz07uv10\n(.*?)^endef$",
+            self._applied_text(),
+            re.DOTALL | re.MULTILINE,
         )
         self.assertIsNotNone(
-            match, "no Device/openstick-jz07uv10 define block found in the patch"
+            match, "no Device/openstick-jz07uv10 define block in the patch"
         )
         return match.group(1)
 
     def _cmdline(self):
         match = re.search(r'CMDLINE := "([^"]*)"', self._profile_block())
         self.assertIsNotNone(
-            match, "no CMDLINE assignment found in the openstick-jz07uv10 profile"
+            match, "no CMDLINE assignment in the openstick-jz07uv10 profile"
         )
         return match.group(1)
 
-    def test_cmdline_is_present(self):
-        self.assertIn(
-            f'CMDLINE := "{EXPECTED}"',
-            self._profile_block(),
-            "openstick-jz07uv10 profile does not set the expected CMDLINE",
+    def test_cmdline_is_exactly_as_expected(self):
+        self.assertEqual(
+            self._cmdline(),
+            EXPECTED,
+            "openstick-jz07uv10 CMDLINE differs from the expected command line",
         )
 
     def test_cmdline_does_not_request_tty0(self):
