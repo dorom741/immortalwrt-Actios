@@ -55,6 +55,11 @@ on:
         required: false
         default: false
         type: boolean
+      publish_release:
+        description: '是否创建 GitHub Release 并清理旧 workflow runs'
+        required: false
+        default: true
+        type: boolean
 
 env:
   REPO_URL: https://github.com/${{ github.event.inputs.upstream }}
@@ -70,7 +75,7 @@ env:
   JZ07UV10_RESCUE: ${{ github.event.inputs.profile == 'jz07uv10-rescue' && '1' || '0' }}
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
-  UPLOAD_RELEASE: ${{ inputs.probe && 'false' || 'true' }}
+  UPLOAD_RELEASE: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish_release) && !inputs.probe && 'true' || 'false' }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -742,7 +747,7 @@ jobs:
         prerelease: false
 
     - name: Delete old workflow runs via GitHub API
-      if: ${{ always() && env.JZ07UV10_PROBE != '1' }}
+      if: ${{ always() && env.UPLOAD_RELEASE == 'true' }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         RETAIN_DAYS: 7

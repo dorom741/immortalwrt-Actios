@@ -100,9 +100,10 @@ class ProbePatchTests(unittest.TestCase):
         workflow = (PROJECT_ROOT / ".github/workflows/Build_高通410 imm.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("UPLOAD_RELEASE: ${{ inputs.probe && 'false' || 'true' }}", workflow)
+        self.assertIn("JZ07UV10_PROBE: ${{ inputs.probe && '1' || '0' }}", workflow)
+        self.assertIn("UPLOAD_RELEASE: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish_release) && !inputs.probe && 'true' || 'false' }}", workflow)
         cleanup = workflow_step(workflow, "Delete old workflow runs via GitHub API")
-        self.assertIn("env.JZ07UV10_PROBE != '1'", cleanup)
+        self.assertIn("env.UPLOAD_RELEASE == 'true'", cleanup)
 
 
 if __name__ == "__main__":
