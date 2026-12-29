@@ -1,0 +1,136 @@
+#!/bin/sh /etc/rc.common
+# Publish an RNDIS network gadget on the full JZ07U_V10 system.
+#
+# The full-system kernel used to expose only the legacy g_ether driver, whose
+# VID/PID pair (0x18d1:0x0002) is Google's classic ADB identifier.  Windows
+# therefore enumerated the board as an ADB port while nothing on the device
+# spoke ADB, and RNDIS never appeared.
+#
+# The identifiers below are the ones the rescue image already proved on real
+# hardware.  The addressing is not touched: on the full system br-lan owns
+# 192.168.1.1/24 and netifd attaches usb0 to it, so this script only has to
+# bring the link up.
+
+START=05
+
+GADGET_NAME=jz07uv10
+G=/sys/kernel/config/usb_gadget/$GADGET_NAME
+CONFIGFS=/sys/kernel/config
+
+log() {
+	logger -t jz07uv10-rndis "$@" || true
+}
+
+fail() {
+	log "$@"
+	return 1
+}
+
+start() {
+	# The gadget interface only exists when the kernel was built with
+	# CONFIG_USB_CONFIGFS.  Without it there is nothing to publish, and
+	# that is not an error worth failing the boot over.
+	if [ ! -d "$CONFIGFS/usb_gadget" ]; then
+		log "usb_gadget configfs support is missing; skipping"
+		return 0
+	fi
+
+	mkdir -p "$CONFIGFS"
+	if ! grep -qs " $CONFIGFS configfs " /proc/mounts; then
+		mount -t configfs none "$CONFIGFS" || {
+			fail "cannot mount configfs"
+			return 1
+		}
+	fi
+
+	UDC=""
+	for candidate in /sys/class/udc/*; do
+		[ -e "$candidate" ] || continue
+		UDC=${candidate##*/}
+		break
+	done
+	if [ -z "$UDC" ]; then
+		fail "no USB device controller found"
+		return 1
+	fi
+
+	mkdir -p "$G/strings/0x409" \
+		"$G/configs/c.1/strings/0x409" \
+		"$G/functions/rndis.usb0" \
+		"$G/os_desc" || {
+		fail "cannot create the gadget directories"
+		return 1
+	}
+
+	printf '0x18d1\n' > "$G/idVendor" || { fail "cannot set idVendor"; return 1; }
+	printf '0xd001\n' > "$G/idProduct" || { fail "cannot set idProduct"; return 1; }
+	printf '0x0200\n' > "$G/bcdUSB" || { fail "cannot set bcdUSB"; return 1; }
+	printf '0x0200\n' > "$G/bcdDevice" || { fail "cannot set bcdDevice"; return 1; }
+	printf '0xef\n' > "$G/bDeviceClass" || { fail "cannot set bDeviceClass"; return 1; }
+	printf '0x02\n' > "$G/bDeviceSubClass" || { fail "cannot set bDeviceSubClass"; return 1; }
+	printf '0x01\n' > "$G/bDeviceProtocol" || { fail "cannot set bDeviceProtocol"; return 1; }
+	printf 'JZ07U\n' > "$G/strings/0x409/manufacturer" || true
+	printf 'JZ07U RNDIS\n' > "$G/strings/0x409/product" || true
+	printf 'JZ07U-RNDIS-0001\n' > "$G/strings/0x409/serialnumber" || true
+	printf 'RNDIS network\n' > "$G/configs/c.1/strings/0x409/configuration" || true
+	printf '250\n' > "$G/configs/c.1/MaxPower" || true
+
+	printf '02:07:10:00:00:01\n' > "$G/functions/rndis.usb0/dev_addr" || true
+	printf '02:07:10:00:00:02\n' > "$G/functions/rndis.usb0/host_addr" || true
+	if [ ! -L "$G/configs/c.1/rndis.usb0" ]; then
+		ln -s ../../functions/rndis.usb0 "$G/configs/c.1/rndis.usb0" || {
+			fail "cannot link the rndis function into the configuration"
+			return 1
+		}
+	fi
+
+	# Microsoft OS descriptors make Windows select its inbox RNDIS driver.
+	printf '1\n' > "$G/os_desc/use" || { fail "cannot enable os_desc"; return 1; }
+	printf '0xcd\n' > "$G/os_desc/b_vendor_code" || { fail "cannot set b_vendor_code"; return 1; }
+	printf 'MSFT100\n' > "$G/os_desc/qw_sign" || { fail "cannot set qw_sign"; return 1; }
+	mkdir -p "$G/functions/rndis.usb0/os_desc/interface.rndis" || {
+		fail "cannot create the os_desc interface directory"
+		return 1
+	}
+	printf 'RNDIS\n' > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" || true
+	printf '5162001\n' > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" || true
+	if [ ! -L "$G/os_desc/c.1" ]; then
+		ln -s ../configs/c.1 "$G/os_desc/c.1" || {
+			fail "cannot link the configuration into os_desc"
+			return 1
+		}
+	fi
+
+	# Bind to the controller.  Re-running the script must not fail, so an
+	# already bound gadget is left alone.
+	bound=""
+	if [ -r "$G/UDC" ]; then
+		read -r bound < "$G/UDC" || true
+	fi
+	if [ -z "$bound" ]; then
+		printf '%s\n' "$UDC" > "$G/UDC" || {
+			# The usual cause is another gadget driver already holding
+			# the controller; say so instead of failing silently.
+			fail "failed to bind the gadget to $UDC (another gadget may hold it)"
+			return 1
+		}
+	fi
+
+	# The netdev shows up asynchronously once the gadget is bound.
+	i=0
+	while [ ! -e "/sys/class/net/usb0" ] && [ "$i" -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ ! -e "/sys/class/net/usb0" ]; then
+		fail "RNDIS interface usb0 did not appear"
+		return 1
+	fi
+
+	ip link set dev usb0 up || {
+		fail "cannot bring usb0 up"
+		return 1
+	}
+
+	log "RNDIS gadget ready on usb0 (VID 0x18d1, PID 0xd001)"
+}

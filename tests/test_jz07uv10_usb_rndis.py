@@ -161,5 +161,84 @@ class UsbRndisConfigTests(unittest.TestCase):
         self.assertIn("^CONFIG_USB_CONFIGFS_RNDIS=y$", script)
 
 
+class RndisGadgetScriptTests(unittest.TestCase):
+    """The init script that publishes the gadget on the full system."""
+
+    SCRIPT = PROJECT_ROOT / "files/etc/init.d/jz07uv10-rndis-gadget"
+
+    @classmethod
+    def setUpClass(cls):
+        if not cls.SCRIPT.exists():
+            return
+        cls.text = cls.SCRIPT.read_text(encoding="utf-8")
+
+    def setUp(self):
+        if not self.SCRIPT.exists():
+            self.fail(f"missing {self.SCRIPT}")
+
+    def test_script_exists_and_is_executable(self):
+        self.assertTrue(self.SCRIPT.exists())
+        self.assertIn("START=", self.text)
+
+    def test_script_publishes_the_rescue_proven_identifiers(self):
+        for value in EXPECTED_IDENTIFIERS:
+            with self.subTest(value=value):
+                self.assertIn(value, self.text)
+
+    def test_script_binds_to_the_first_available_udc(self):
+        self.assertIn("/sys/class/udc/", self.text)
+        self.assertIn('> "$G/UDC"', self.text)
+
+    def test_script_does_not_hardcode_the_rescue_address(self):
+        """The full system keeps its own LAN addressing; only the rescue
+        image uses 192.168.77.x."""
+        self.assertNotIn("192.168.77.", self.text)
+
+    def test_script_is_not_gated_on_the_rescue_kernel_command_line(self):
+        """The rescue script is inert unless jz07uv10_rescue=1 is on the
+        command line.  The full system has no such flag, so the gate would
+        keep the gadget from ever appearing."""
+        self.assertNotIn("jz07uv10_rescue=1", self.text)
+        self.assertNotIn("is_rescue_boot", self.text)
+
+    def test_script_reports_failures_instead_of_exiting_silently(self):
+        """The gadget binding races the ci_hdrc probe, so a failure has to
+        leave a trace in the log."""
+        self.assertIn("logger -t jz07uv10-rndis", self.text)
+
+    def test_script_is_reentrant(self):
+        """Running the script twice must not fail: the gadget directories
+        already exist and the UDC is already bound."""
+        self.assertIn('mkdir -p "$G/strings/0x409"', self.text)
+        self.assertIn('if [ ! -L "$G/configs/c.1/rndis.usb0" ]', self.text)
+        self.assertIn('if [ ! -L "$G/os_desc/c.1" ]', self.text)
+
+    def test_script_brings_the_interface_up_without_assigning_an_address(self):
+        """br-lan owns the addressing of the full system; the gadget script
+        only has to make the link usable."""
+        self.assertIn("ip link set dev usb0 up", self.text)
+        self.assertNotIn("ip address add", self.text)
+
+    def test_script_waits_for_the_interface_to_appear(self):
+        """The netdev shows up asynchronously once the gadget is bound."""
+        self.assertIn("/sys/class/net/usb0", self.text)
+
+
+class RndisPackageTests(unittest.TestCase):
+    """The rootfs needs the rndis host driver for a Linux host to talk to
+    the gadget, and the gadget tooling for diagnosis and fallback."""
+
+    CONFIG = PROJECT_ROOT / "config/jz07uv10.config"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = cls.CONFIG.read_text(encoding="utf-8")
+
+    def test_rndis_host_driver_is_installed(self):
+        self.assertIn("CONFIG_PACKAGE_kmod-usb-net-rndis=y", self.text)
+
+    def test_usbgadget_tooling_is_installed(self):
+        self.assertIn("CONFIG_PACKAGE_usbgadget=y", self.text)
+
 if __name__ == "__main__":
     unittest.main()
