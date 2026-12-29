@@ -438,6 +438,28 @@ jobs:
         fi
         echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
 
+    # 完整系统的 RNDIS gadget 依赖内核的 configfs gadget 接口。diy-part2.sh
+    # 里的 grep 只证明 patch 落进了 target 的 config 片段；内核实际编译用的是
+    # generic + target 合并后再由 make defconfig 解析出来的 .config，
+    # 中途可能被某个 select 链改掉。这里对真正编译用的 .config 再断言一次。
+    - name: Verify the built kernel has the USB configfs gadget support
+      run: |
+        KCONFIG=$(find /mnt/openwrt/build_dir -type f -path '*/linux-*/.config' -print -quit)
+        if [ -z "$KCONFIG" ]; then
+          echo "错误：找不到编译用的内核 .config" >&2
+          exit 1
+        fi
+        echo "kernel config: $KCONFIG"
+        grep -q '^CONFIG_USB_CONFIGFS=y$' "$KCONFIG" || {
+          echo "错误：编译用的内核未启用 CONFIG_USB_CONFIGFS" >&2
+          exit 1
+        }
+        grep -q '^CONFIG_USB_CONFIGFS_RNDIS=y$' "$KCONFIG" || {
+          echo "错误：编译用的内核未启用 CONFIG_USB_CONFIGFS_RNDIS" >&2
+          exit 1
+        }
+        echo "USB configfs gadget support is present in the built kernel"
+
     # 插桩轮需要单独拿到内核 Image 与设备 DTB：CI 产线的 boot.img 是
     # lk2nd+qhypstub+OS boot 三合一，且 OS boot 的 second_size=0（无 DTB），
     # 不能直接刷入 p22。诊断镜像必须由 kernel Image + DTB 在本地重新 repack。

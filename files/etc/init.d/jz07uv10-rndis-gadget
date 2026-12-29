@@ -17,9 +17,17 @@ GADGET_NAME=jz07uv10
 GADGET_ROOT=/sys/kernel/config/usb_gadget
 G=$GADGET_ROOT/$GADGET_NAME
 CONFIGFS=/sys/kernel/config
+# The board has an OTG controller.  The extcon framework picks the role
+# from the USB detection hardware, but a gadget can only be bound while
+# the controller acts as a peripheral, so the role is switched explicitly.
+ROLE_PATH=/sys/class/udc/ci_hdrc.0/device/driver/ci_hdrc.0/role
 
 log() {
 	logger -t jz07uv10-rndis "$@" || true
+	# This script runs very early, before the syslog daemon is up, so the
+	# message also goes to the console: the serial log is the only place
+	# a failure can be seen at that point.
+	echo "jz07uv10-rndis: $*" >&2
 }
 
 fail() {
@@ -44,11 +52,34 @@ start() {
 		}
 	fi
 
+	# Put the controller into peripheral mode.  Without this the gadget
+	# cannot be bound, and the failure would only show up much later as
+	# a host that sees a device it cannot talk to.
+	if [ -w "$ROLE_PATH" ]; then
+		current_role=$(cat "$ROLE_PATH" 2>/dev/null || true)
+		if [ "$current_role" != "gadget" ]; then
+			echo "gadget" > "$ROLE_PATH" || {
+				fail "cannot switch the USB controller into gadget mode"
+				return 1
+			}
+		fi
+	fi
+
+	# The controller registers its UDC when it probes, which can be
+	# deferred by a regulator that is not available yet.  Wait for it
+	# instead of failing on the first miss.
 	UDC=""
-	for candidate in /sys/class/udc/*; do
-		[ -e "$candidate" ] || continue
-		UDC=${candidate##*/}
-		break
+	i=0
+	while [ "$i" -lt 60 ]; do
+		for candidate in /sys/class/udc/*; do
+			[ -e "$candidate" ] || continue
+			UDC=${candidate##*/}
+			break
+		done
+		[ -n "$UDC" ] && break
+		UDC=""
+		sleep 1
+		i=$((i + 1))
 	done
 	if [ -z "$UDC" ]; then
 		fail "no USB device controller found"
@@ -86,7 +117,11 @@ start() {
 	fi
 
 	# Microsoft OS descriptors make Windows select its inbox RNDIS driver.
-	printf '1\n' > "$G/os_desc/use" || { fail "cannot enable os_desc"; return 1; }
+	# Writing "use" again on an already published gadget returns EBUSY, so
+	# the current value decides whether the write is needed at all.
+	if [ "$(cat "$G/os_desc/use" 2>/dev/null)" != "1" ]; then
+		printf '1\n' > "$G/os_desc/use" || { fail "cannot enable os_desc"; return 1; }
+	fi
 	printf '0xcd\n' > "$G/os_desc/b_vendor_code" || { fail "cannot set b_vendor_code"; return 1; }
 	printf 'MSFT100\n' > "$G/os_desc/qw_sign" || { fail "cannot set qw_sign"; return 1; }
 	mkdir -p "$G/functions/rndis.usb0/os_desc/interface.rndis" || {
@@ -104,6 +139,19 @@ start() {
 
 	# Bind to the controller.  Re-running the script must not fail, so an
 	# already bound gadget is left alone.
+	# Another gadget manager on this board would fight over the
+	# controller, so say so instead of writing into a busy UDC.
+	for other in "$GADGET_ROOT"/*; do
+		[ -d "$other" ] || continue
+		[ "$other" = "$G" ] && continue
+		other_bound=""
+		[ -r "$other/UDC" ] && read -r other_bound < "$other/UDC" || true
+		if [ -n "$other_bound" ]; then
+			fail "another gadget already holds $other_bound"
+			return 1
+		fi
+	done
+
 	bound=""
 	if [ -r "$G/UDC" ]; then
 		read -r bound < "$G/UDC" || true
@@ -124,7 +172,7 @@ start() {
 	# assigned through its ifname attribute.
 	i=0
 	IFNAME=""
-	while [ "$i" -lt 10 ]; do
+	while [ "$i" -lt 30 ]; do
 		IFNAME=$(cat "$G/functions/rndis.usb0/ifname" 2>/dev/null || true)
 		[ -n "$IFNAME" ] && [ -e "/sys/class/net/$IFNAME" ] && break
 		IFNAME=""

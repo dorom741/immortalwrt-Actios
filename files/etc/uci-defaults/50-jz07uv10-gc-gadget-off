@@ -1,0 +1,19 @@
+#!/bin/sh
+
+# The gc package is a USB gadget manager.  Its defaults publish a configfs
+# gadget named g1 with the same RNDIS identifiers this board needs, and gc
+# removes every other gadget before it binds the controller -- so gc and
+# jz07uv10-rndis-gadget would fight over the USB device controller and the
+# outcome would depend on which one ran last.
+#
+# jz07uv10-rndis-gadget is the single owner of the gadget.  gc stays
+# installed because it is also what switches the OTG controller into
+# peripheral mode, but it must not publish a gadget of its own.
+#
+# uci-defaults run from the boot init script (START=10), before the gc
+# service starts (START=90), so the setting is in place in time.
+
+uci set gc.config.enabled='0'
+uci commit gc
+
+exit 0

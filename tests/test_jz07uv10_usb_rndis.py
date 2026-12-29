@@ -152,6 +152,17 @@ class UsbRndisConfigTests(unittest.TestCase):
                     f"patch does not apply to {config}:\n{result.stdout}{result.stderr}",
                 )
 
+    def test_ci_asserts_the_built_kernel_actually_has_the_gadget_support(self):
+        """The grep in diy-part2.sh only proves the patch landed in the
+        target config fragment.  The kernel is built from the merged
+        config, so the built .config has to be checked too."""
+        workflow = (PROJECT_ROOT / ".github/workflows/Build_高通410 imm.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("CONFIG_USB_CONFIGFS=y", workflow)
+        self.assertIn("CONFIG_USB_CONFIGFS_RNDIS=y", workflow)
+        self.assertIn(".config", workflow)
+
     def test_ci_injects_the_patch_and_asserts_the_result(self):
         """diy-part2.sh must apply the patch for every kernel version that
         exists and verify the outcome; a silently skipped patch would ship
@@ -232,6 +243,14 @@ class RndisGadgetScriptTests(unittest.TestCase):
         number, so usb0 is not guaranteed.  The configfs function reports
         the name the kernel actually assigned."""
         self.assertIn("ifname", self.text)
+
+    def test_script_switches_the_controller_into_peripheral_mode(self):
+        """The board has an OTG controller: the extcon framework decides
+        the role, but the gadget can only be bound while the controller is
+        a peripheral.  The gc package already switches it, but gc runs
+        much later and must not be the only one doing it."""
+        self.assertIn("/role", self.text)
+        self.assertIn("gadget", self.text)
 
     def test_script_refuses_to_take_over_a_foreign_interface(self):
         """Another gadget may already own the netdev name.  Publishing a
@@ -330,6 +349,26 @@ class RndisPackageTests(unittest.TestCase):
 
     def test_usbgadget_tooling_is_installed(self):
         self.assertIn("CONFIG_PACKAGE_usbgadget=y", self.text)
+
+    def test_usbgadget_is_not_also_left_disabled(self):
+        """The same symbol must not appear both as enabled and as disabled.
+        kconfig takes the last assignment, so the outcome would depend on
+        the order of the lines in the file."""
+        self.assertNotIn("# CONFIG_PACKAGE_usbgadget is not set", self.text)
+
+    def test_gc_is_not_allowed_to_publish_a_gadget(self):
+        """The gc package creates a configfs gadget named g1 with the same
+        RNDIS identifiers, and it removes every other gadget before it
+        binds the controller.  Two gadget managers on one board fight
+        over the UDC, so gc must only switch the role and leave the
+        gadget alone."""
+        defaults = PROJECT_ROOT / "files/etc/uci-defaults"
+        scripts = sorted(defaults.glob("*")) if defaults.is_dir() else []
+        self.assertTrue(scripts, "no uci-defaults script to configure gc")
+        text = "\n".join(f.read_text(encoding="utf-8") for f in scripts)
+        self.assertIn("gc.config.enabled", text)
+        self.assertRegex(text, r"gc\.config\.enabled=['\"]?0")
+
 
 if __name__ == "__main__":
     unittest.main()
