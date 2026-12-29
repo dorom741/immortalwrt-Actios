@@ -1,0 +1,53 @@
+From: JZ07U_V10 RNDIS gadget <noreply@example.com>
+Subject: [PATCH] msm89xx: enable USB configfs RNDIS in the full kernel config
+
+The full-system kernel config only carried CONFIG_USB_GADGET=y, so the
+board could only use the legacy g_ether driver.  Its VID/PID pair
+(0x18d1:0x0002) is Google's classic ADB identifier, so Windows
+enumerates the device as an ADB port while nothing on the device speaks
+ADB -- and RNDIS never appears.
+
+Build the configfs gadget interface and the native configfs RNDIS
+function in, mirroring what the rescue profile already does.  Every
+USB_CONFIGFS_* child option is written out explicitly: setting only the
+parent option leaves the children NEW, and syncconfig then waits for
+input on a runner without a TTY, so the CI job hangs instead of failing.
+
+CONFIG_USB_CONFIGFS_RNDIS selects USB_U_ETHER and USB_F_RNDIS, so those
+are left to the Kconfig dependency logic.
+
+Applies to both the 6.12 and the 6.18 kernel config.
+---
+diff --git a/target/linux/msm89xx/config-6.18 b/target/linux/msm89xx/config-6.18
+index 4f5c882f2b..17298d9cea 100644
+--- a/target/linux/msm89xx/config-6.18
++++ b/target/linux/msm89xx/config-6.18
+@@ -970,6 +970,28 @@ CONFIG_USB_CHIPIDEA_NPCM=y
+ CONFIG_USB_CHIPIDEA_TEGRA=y
+ CONFIG_USB_CHIPIDEA_UDC=y
+ CONFIG_USB_COMMON=y
++CONFIG_USB_CONFIGFS=y
++# CONFIG_USB_CONFIGFS_ACM is not set
++# CONFIG_USB_CONFIGFS_ECM is not set
++# CONFIG_USB_CONFIGFS_ECM_SUBSET is not set
++# CONFIG_USB_CONFIGFS_EEM is not set
++# CONFIG_USB_CONFIGFS_F_FS is not set
++# CONFIG_USB_CONFIGFS_F_HID is not set
++# CONFIG_USB_CONFIGFS_F_LB_SS is not set
++# CONFIG_USB_CONFIGFS_F_MIDI is not set
++# CONFIG_USB_CONFIGFS_F_MIDI2 is not set
++# CONFIG_USB_CONFIGFS_F_PRINTER is not set
++# CONFIG_USB_CONFIGFS_F_TCM is not set
++# CONFIG_USB_CONFIGFS_F_UAC1 is not set
++# CONFIG_USB_CONFIGFS_F_UAC1_LEGACY is not set
++# CONFIG_USB_CONFIGFS_F_UAC2 is not set
++# CONFIG_USB_CONFIGFS_F_UVC is not set
++# CONFIG_USB_CONFIGFS_MASS_STORAGE is not set
++# CONFIG_USB_CONFIGFS_NCM is not set
++# CONFIG_USB_CONFIGFS_OBEX is not set
++# CONFIG_USB_CONFIGFS_PHONET is not set
++CONFIG_USB_CONFIGFS_RNDIS=y
++# CONFIG_USB_CONFIGFS_SERIAL is not set
+ CONFIG_USB_EHCI_HCD=y
+ # CONFIG_USB_EHCI_HCD_PLATFORM is not set
+ CONFIG_USB_GADGET=y

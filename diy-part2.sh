@@ -70,6 +70,40 @@ grep -q 'openstick-jz07uv10' target/linux/msm89xx/image/msm8916.mk || {
 	exit 1
 }
 
+# 为完整系统内核打开 USB configfs gadget + 原生 RNDIS 函数。
+#
+# 完整系统的 config-6.12 / config-6.18 原本只有 CONFIG_USB_GADGET=y，
+# 内核只能用 legacy g_ether。它的 VID/PID 是 0x18d1:0x0002 —— 恰好是
+# Google ADB 的经典 ID，Windows 会把设备枚举成 ADB 端口，而设备端并没有
+# adbd 在跑，于是 adb devices 为空，RNDIS 更不会出现。
+#
+# 这段注入放在 rescue 分支之外：完整系统与 rescue 都要 configfs RNDIS，
+# 两边的取值完全一致（rescue 段随后的 set_config_value 是幂等覆盖）。
+#
+# CONFIG_USB_CONFIGFS 会暴露一组 USB_CONFIGFS_* 子选项。只写父选项会让
+# 这些子选项在无 TTY 的 CI 中成为 NEW，syncconfig 随后因等待输入而失败。
+# patch 里已经显式写全了子选项集合。
+n_usb_cfg=0
+for kv in 6.12 6.18; do
+  cfg="target/linux/msm89xx/config-$kv"
+  [ -f "$cfg" ] || continue
+  # --fuzz=0：上下文漂移必须响亮失败，而不是带着 fuzz 静默生效
+  patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/msm89xx-enable-usb-configfs-rndis-$kv.patch"
+  grep -q '^CONFIG_USB_CONFIGFS=y$' "$cfg" || {
+    echo "错误：USB configfs patch 未生效（$cfg）" >&2
+    exit 1
+  }
+  grep -q '^CONFIG_USB_CONFIGFS_RNDIS=y$' "$cfg" || {
+    echo "错误：USB configfs RNDIS patch 未生效（$cfg）" >&2
+    exit 1
+  }
+  n_usb_cfg=$((n_usb_cfg + 1))
+done
+[ "$n_usb_cfg" -gt 0 ] || {
+  echo "错误：未找到任何可用的 msm89xx 内核 config（6.12 / 6.18），无法启用 USB configfs RNDIS" >&2
+  exit 1
+}
+
 # 打开 PM8916 电池/充电驱动（内核 6.12 / 6.18 主线均已含驱动本体，只是 config 没开）
 # 同时修正 mf32 / mf601 的 PM8916 充电与 BMS 节点：
 #   1) 属性名：6.12/6.18 的 pm8916_lbc 驱动读 qcom,fast-charge-safe-voltage /
