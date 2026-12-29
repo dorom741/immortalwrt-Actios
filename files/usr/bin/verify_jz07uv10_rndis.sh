@@ -15,7 +15,6 @@
 
 GADGET_DIR=/sys/kernel/config/usb_gadget
 GADGET=jz07uv10
-IFACE=usb0
 BRIDGE=br-lan
 
 fails=0
@@ -123,8 +122,26 @@ else
 fi
 
 # 4. The network interface has to exist and be up, and be part of br-lan.
+#    The kernel names it "usb%d" and picks the first free number, so the
+#    name is not known in advance: read it from the gadget's function.
 echo
 echo "--- network ---"
+IFACE=""
+for func in "$GADGET_DIR/$GADGET"/functions/rndis.*; do
+	[ -d "$func" ] || continue
+	candidate=$(cat "$func/ifname" 2>/dev/null || true)
+	[ -n "$candidate" ] || continue
+	IFACE=$candidate
+	break
+done
+
+if [ -n "$IFACE" ]; then
+	pass "the gadget reports the interface name ($IFACE)"
+else
+	fail "the gadget does not report an interface name"
+	IFACE=usb0
+fi
+
 if [ -e "/sys/class/net/$IFACE" ]; then
 	pass "interface $IFACE exists"
 else
@@ -141,6 +158,15 @@ if ip link show "$IFACE" 2>/dev/null | grep -q "master $BRIDGE"; then
 	pass "interface $IFACE is bridged into $BRIDGE"
 else
 	fail "interface $IFACE is not bridged into $BRIDGE"
+fi
+
+# There must not be a second ethernet-over-USB interface: that would mean
+# two gadgets are running and the host cannot tell which one to use.
+usb_ifaces=$(ls /sys/class/net/ 2>/dev/null | grep -c '^usb')
+if [ "$usb_ifaces" -le 1 ]; then
+	pass "there is at most one usb interface ($usb_ifaces)"
+else
+	fail "there are $usb_ifaces usb interfaces; two gadgets are running"
 fi
 
 # 5. The host side needs rndis_host on a Linux host.

@@ -259,7 +259,10 @@ class RndisAcceptanceScriptTests(unittest.TestCase):
     """The on-device acceptance script: it has to check every point the
     plan's Review Focus calls out, or a green run proves nothing."""
 
-    SCRIPT = PROJECT_ROOT / "tools/verify_jz07uv10_rndis.sh"
+    # The script has to live under files/ so that it ends up in the rootfs:
+    # only files/ is copied into the OpenWrt tree by the CI, so a script in
+    # tools/ would never be reachable on the device.
+    SCRIPT = PROJECT_ROOT / "files/usr/bin/verify_jz07uv10_rndis.sh"
 
     @classmethod
     def setUpClass(cls):
@@ -274,6 +277,14 @@ class RndisAcceptanceScriptTests(unittest.TestCase):
     def test_script_exists_and_is_executable(self):
         self.assertTrue(self.SCRIPT.exists())
         self.assertTrue(os.access(self.SCRIPT, os.X_OK), "script is not executable")
+
+    def test_script_reaches_the_rootfs(self):
+        """Only files/ is copied into the OpenWrt tree, so the acceptance
+        script has to live there to be runnable on the device."""
+        self.assertTrue(
+            str(self.SCRIPT).startswith(str(PROJECT_ROOT / "files")),
+            "the acceptance script must live under files/ to reach the device",
+        )
 
     def test_script_checks_the_usb_identifiers(self):
         """The PID collision with ADB was the direct cause of the incident,
