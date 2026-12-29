@@ -11,7 +11,7 @@
 # 192.168.1.1/24 and netifd attaches the gadget interface to it, so this
 # script only has to bring the link up.
 
-START=05
+START=99
 
 GADGET_NAME=jz07uv10
 GADGET_ROOT=/sys/kernel/config/usb_gadget
@@ -36,20 +36,24 @@ fail() {
 }
 
 start() {
-	# The gadget interface only exists when the kernel was built with
-	# CONFIG_USB_CONFIGFS.  Without it there is nothing to publish, and
-	# that is not an error worth failing the boot over.
-	if [ ! -d "$CONFIGFS/usb_gadget" ]; then
-		log "usb_gadget configfs support is missing; skipping"
-		return 0
-	fi
-
+	# Mount configfs first: at S05 nothing had mounted it yet, and the old
+	# order checked for /sys/kernel/config/usb_gadget before mounting --
+	# the script then silently skipped on every boot (2026-12-29, SBL log).
 	mkdir -p "$CONFIGFS"
 	if ! grep -qs " $CONFIGFS configfs " /proc/mounts; then
 		mount -t configfs none "$CONFIGFS" || {
 			fail "cannot mount configfs"
 			return 1
 		}
+	fi
+
+	# Only now can the gadget interface be checked: it exists when the
+	# kernel was built with CONFIG_USB_CONFIGFS.  Without it there is
+	# nothing to publish, and that is not an error worth failing the
+	# boot over.
+	if [ ! -d "$CONFIGFS/usb_gadget" ]; then
+		log "usb_gadget configfs support is missing; skipping"
+		return 0
 	fi
 
 	# Put the controller into peripheral mode.  Without this the gadget

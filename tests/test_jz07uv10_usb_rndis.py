@@ -266,12 +266,26 @@ class RndisGadgetScriptTests(unittest.TestCase):
     def test_script_is_enabled_at_boot(self):
         """OpenWrt only runs an init script when /etc/rc.d has a link for
         it.  A script without one is dead code."""
-        link = PROJECT_ROOT / "files/etc/rc.d/S05jz07uv10-rndis-gadget"
+        link = PROJECT_ROOT / "files/etc/rc.d/S99jz07uv10-rndis-gadget"
         self.assertTrue(
             link.is_symlink(),
             f"missing boot link {link}",
         )
         self.assertEqual("../init.d/jz07uv10-rndis-gadget", os.readlink(link))
+
+    def test_script_runs_after_usbgadget_mounts_configfs(self):
+        """S05 ran before anything mounted configfs: the check found no
+        usb_gadget directory and the script silently skipped (seen on
+        hardware 2026-12-29, procd log only shows S19usbgadget).  The
+        script must mount configfs itself and run late (S99)."""
+        self.assertIn("START=99", self.text)
+        mount_at = self.text.index("mount -t configfs")
+        check_at = self.text.index('if [ ! -d "$CONFIGFS/usb_gadget" ]')
+        self.assertLess(
+            mount_at,
+            check_at,
+            "configfs must be mounted before the usb_gadget check",
+        )
 
 
 class RndisAcceptanceScriptTests(unittest.TestCase):
