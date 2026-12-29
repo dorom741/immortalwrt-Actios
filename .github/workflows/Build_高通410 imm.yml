@@ -460,9 +460,8 @@ jobs:
         }
         echo "USB configfs gadget support is present in the built kernel"
 
-    # 插桩轮需要单独拿到内核 Image 与设备 DTB：CI 产线的 boot.img 是
-    # lk2nd+qhypstub+OS boot 三合一，且 OS boot 的 second_size=0（无 DTB），
-    # 不能直接刷入 p22。诊断镜像必须由 kernel Image + DTB 在本地重新 repack。
+    # 插桩轮需要单独拿到内核 Image 与设备 DTB 做 repack（flash_package/boot.img
+    # 已是 U-Boot 可引导格式，无需 repack；插桩镜像的内核是单独构建的）。
     #
     # 路径用 find 定位，不写死：DTB 由 OpenWrt 的 Image/BuildDTB 宏编到
     # \$(KDIR)/image-<设备名>.dtb（build_dir/.../linux-6.12.85/ 下），
@@ -584,12 +583,21 @@ jobs:
         # 保留原始 lk2nd，供 lk2nd 下 fastboot flash lk2nd 使用。
         cp "$GITHUB_WORKSPACE/tools/lk2nd.img" flash_package/lk2nd.img
 
-        # 物理合并镜像只用于 9008：lk2nd[0,508KiB) + qhypstub[508KiB,512KiB) + OS boot[512KiB,...]
+        # U-Boot 链 boot.img（刷 p22 的唯一正确格式）：Android v0 + gzip 内核
+        # + DTB second 区。msm89xx 产线把 DTB appended 在 kernel 区尾、三合一
+        # 又把 OS boot 藏在 512KiB lk2nd 前缀后，U-Boot bootm 两者都拿不到
+        # DTB，会以 "FDT and ATAGS support not compiled in" panic 复位。
+        python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_uboot_boot.py" \
+          --os-boot flash_package/openwrt-boot.img \
+          --output flash_package/boot.img
+
+        # lk2nd 链三合一（lk2nd[0,508KiB) + qhypstub[508KiB,512KiB) + OS boot[512KiB,...)，
+        # 只给 p4=lk2nd 的原生 openstick 链用；本项目的 p4 是 U-Boot，不要刷它。
         python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_boot.py" \
           --lk2nd "$GITHUB_WORKSPACE/tools/lk2nd.img" \
           --qhypstub "$GITHUB_WORKSPACE/tools/qhypstub.bin" \
           --os-boot flash_package/openwrt-boot.img \
-          --output flash_package/boot.img
+          --output flash_package/boot-lk2nd.img
 
         KERNEL_DIR="$(make -C "$OPENWRT_ROOT/target/linux/msm89xx" \
           TOPDIR="$OPENWRT_ROOT" --no-print-directory val.LINUX_DIR)" ||
@@ -607,6 +615,7 @@ jobs:
 
         python3 "$GITHUB_WORKSPACE/tools/verify_jz07uv10_images.py" \
           --boot flash_package/boot.img \
+          --lk2nd-combined flash_package/boot-lk2nd.img \
           --system flash_package/system.img \
           --manifest "$MANIFEST" \
           --kernel-config "$KERNEL_CONFIG" \
@@ -618,6 +627,7 @@ jobs:
           --diagnostics-out release_files
 
         cp "$GITHUB_WORKSPACE/tools/JZ07UV10-DIAGNOSTICS.md" release_files/
+        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-FLASH.md" flash_package/
 
         # 通用脚本只复制到暂存目录；源文件保留，仅从 JZ07 发布包移除 BAT。
         cp -r "$GITHUB_WORKSPACE/刷机脚本/." flash_package/

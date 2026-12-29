@@ -202,6 +202,13 @@ def validate_boot_dtb(data, fields, errors):
     if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
         errors.append("OS boot: missing DTB appended after the gzip kernel")
         return
+    validate_fdt_payload(dtb, errors, "OS boot appended")
+
+
+def validate_fdt_payload(dtb, errors, label):
+    if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
+        errors.append(f"{label}: payload is not an FDT (flattened device tree)")
+        return
 
     try:
         magic, total, struct_start, strings_start, _, _, _, _, strings_size, struct_size = \
@@ -236,28 +243,97 @@ def validate_boot_dtb(data, fields, errors):
             else:
                 raise ValueError(f"unknown FDT token {token}")
     except (IndexError, struct.error, ValueError) as error:
-        errors.append(f"OS boot: invalid DTB structure: {error}")
+        errors.append(f"{label}: invalid DTB structure: {error}")
         return
 
     def text(path, name):
         return properties.get((path, name), b"").rstrip(b"\0").decode(errors="replace")
 
     if text("/", "model") != "JZ07U_V10 4G Modem Stick":
-        errors.append("OS boot DTB: unexpected JZ07 model")
+        errors.append(f"{label} DTB: unexpected JZ07 model")
     compatible = properties.get(("/", "compatible"), b"").split(b"\0")
     if b"thwc,jz07uv10" not in compatible or b"qcom,msm8916" not in compatible:
-        errors.append("OS boot DTB: missing thwc,jz07uv10/qcom,msm8916 compatible")
+        errors.append(f"{label} DTB: missing thwc,jz07uv10/qcom,msm8916 compatible")
     mmc_path = text("/aliases", "mmc0")
     if mmc_path != "/soc@0/mmc@7824900":
-        errors.append(f"OS boot DTB: mmc0 alias is {mmc_path!r}")
+        errors.append(f"{label} DTB: mmc0 alias is {mmc_path!r}")
         return
     if text(mmc_path, "status") != "okay":
-        errors.append(f"OS boot DTB: {mmc_path} eMMC is not enabled")
+        errors.append(f"{label} DTB: {mmc_path} eMMC is not enabled")
     if properties.get((mmc_path, "bus-width")) != struct.pack(">I", 8):
-        errors.append(f"OS boot DTB: {mmc_path} eMMC is not 8-bit")
+        errors.append(f"{label} DTB: {mmc_path} eMMC is not 8-bit")
     for name in ("non-removable", "vmmc-supply", "vqmmc-supply"):
         if (mmc_path, name) not in properties:
-            errors.append(f"OS boot DTB: {mmc_path} missing {name}")
+            errors.append(f"{label} DTB: {mmc_path} missing {name}")
+
+
+def validate_uboot_boot(path, errors, deep=False):
+    """Validate a standalone U-Boot-chain boot image.
+
+    The layout U-Boot boots is the one the rescue image proved on hardware:
+    an Android v0 header at offset 0, the gzip kernel stream in the kernel
+    area, and the device tree in the second-stage area.  A combined lk2nd
+    image here would boot lk2nd and reset with "FDT and ATAGS support not
+    compiled in".
+    """
+    parsed = boot_header(path, errors)
+    if parsed is None:
+        return
+    data, fields, cmdline = parsed
+    kernel_size, kernel_addr, second_size, page_size, header_version = (
+        fields[0], fields[1], fields[4], fields[7], fields[8],
+    )
+    if kernel_addr != 0x80008000:
+        errors.append(f"{path}: kernel_addr={kernel_addr:#x}, expected 0x80008000")
+    if page_size != 2048:
+        errors.append(f"{path}: page_size={page_size}, expected 2048")
+    if header_version != 0:
+        errors.append(f"{path}: header version {header_version}, expected 0")
+    if EXPECTED_ROOT not in cmdline.split():
+        errors.append(f"{path}: cmdline must contain {EXPECTED_ROOT}; actual: {cmdline}")
+    if len(data) > BOOT_PARTITION_SIZE:
+        errors.append(
+            f"{path}: {len(data)} bytes exceeds the "
+            f"{BOOT_PARTITION_SIZE // (1024 * 1024)} MiB boot partition"
+        )
+    if second_size == 0:
+        errors.append(
+            f"{path}: empty second stage; U-Boot needs the DTB there, a kernel "
+            "area alone resets with \"FDT and ATAGS support not compiled in\""
+        )
+
+    kernel_start = page_size
+    if kernel_start + kernel_size > len(data):
+        errors.append(f"{path}: kernel extends beyond the file end")
+        return
+    kernel = data[kernel_start:kernel_start + kernel_size]
+    try:
+        decoder = zlib.decompressobj(31)
+        image = decoder.decompress(kernel) + decoder.flush()
+        if not decoder.eof or decoder.unused_data:
+            raise ValueError("trailing data after the gzip stream")
+    except zlib.error as error:
+        errors.append(f"{path}: kernel area is not a gzip stream: {error}")
+        return
+    except ValueError as error:
+        errors.append(f"{path}: kernel area is not a plain gzip stream: {error}")
+        return
+    if len(image) < 0x3C or image[0x38:0x3C] != b"ARM\x64":
+        errors.append(f"{path}: kernel does not decompress to an ARM64 Image")
+        return
+
+    if second_size == 0:
+        return
+    second_start = kernel_start + ((kernel_size + page_size - 1) // page_size) * page_size
+    if second_start + second_size > len(data):
+        errors.append(f"{path}: second stage extends beyond the file end")
+        return
+    dtb = data[second_start:second_start + second_size]
+    if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
+        errors.append(f"{path}: second stage does not carry an FDT")
+        return
+    if deep:
+        validate_fdt_payload(dtb, errors, str(path))
 
 
 def validate_lk2nd(path, errors):
@@ -490,7 +566,7 @@ def program(filename, label, start, sectors, sparse):
 def write_rawprogram(output, boot, system):
     root = ET.Element("data")
     root.append(ET.Comment(" JZ07U_V10 stock GPT; no GPT/patch entries. "))
-    root.append(ET.Comment(" boot.img contains lk2nd at 0 and OpenWrt boot at +512 KiB. "))
+    root.append(ET.Comment(" boot.img is the U-Boot-chain image (gzip kernel + DTB second stage); boot-lk2nd.img is the lk2nd-chain combined image. "))
     root.append(program(boot.name, "boot", BOOT_LBA, BOOT_SECTORS, False))
     root.append(program(system.name, "system", SYSTEM_LBA, SYSTEM_SECTORS, True))
     ET.indent(root, space="  ")
@@ -540,6 +616,7 @@ def main():
     parser.add_argument("--kernel-config", type=Path)
     parser.add_argument("--lk2nd", type=Path, required=True)
     parser.add_argument("--qhypstub", type=Path, required=True)
+    parser.add_argument("--lk2nd-combined", type=Path)
     parser.add_argument("--rawprogram-out", type=Path)
     parser.add_argument("--deep-validation", action="store_true")
     parser.add_argument("--gpt", type=Path, help="stock GPT image required by --deep-validation")
@@ -550,15 +627,17 @@ def main():
         errors.append("--deep-validation requires --gpt")
     if args.gpt is not None:
         validate_gpt(args.gpt, errors)
-    validate_os_boot(args.boot, errors, deep=args.deep_validation)
+    validate_uboot_boot(args.boot, errors, deep=args.deep_validation)
     validate_sparse(args.system, errors, deep=args.deep_validation)
     validate_manifest(args.manifest, errors)
     if args.kernel_config:
         validate_kernel_config(args.kernel_config, errors)
     validate_lk2nd(args.lk2nd, errors)
     validate_qhypstub(args.qhypstub, errors)
-    validate_combined_lk2nd(args.boot, args.lk2nd, errors)
-    validate_combined_qhypstub(args.boot, args.qhypstub, errors)
+    if args.lk2nd_combined:
+        validate_os_boot(args.lk2nd_combined, errors, deep=args.deep_validation)
+        validate_combined_lk2nd(args.lk2nd_combined, args.lk2nd, errors)
+        validate_combined_qhypstub(args.lk2nd_combined, args.qhypstub, errors)
     if errors:
         for error in errors:
             print(f"ERROR: {error}", file=sys.stderr)

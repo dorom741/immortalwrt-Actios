@@ -102,7 +102,64 @@ def make_openwrt_boot(image: bytes, dtb: bytes, cmdline: str = JZ_CMDLINE) -> by
     return make_android_boot(make_kernel_blob(image, dtb), cmdline)
 
 
-def make_combined(directory: Path, image: bytes, dtb: bytes) -> Path:
+def make_fdt(model: bytes = b"JZ07U_V10 4G Modem Stick") -> bytes:
+    """A minimal but structurally valid FDT with the properties the verifier walks.
+
+    Root: model + compatible.  /aliases: mmc0 -> the eMMC node, whose status,
+    bus-width and supply properties the deep validation checks.
+    """
+    strings = bytearray()
+
+    def string_offset(name: bytes) -> int:
+        offset = len(strings)
+        strings.extend(name + b"\0")
+        return offset
+
+    names = {name: string_offset(name) for name in (
+        b"model", b"compatible", b"mmc0", b"status", b"bus-width",
+        b"non-removable", b"vmmc-supply", b"vqmmc-supply",
+    )}
+
+    def prop(name: bytes, value: bytes) -> bytes:
+        block = struct.pack(">III", 3, len(value), names[name]) + value
+        return block + b"\0" * (-len(block) % 4)
+
+    struct_block = bytearray()
+    struct_block.extend(struct.pack(">I", 1) + b"\0")
+    struct_block.extend(b"\0" * (-len(struct_block) % 4))
+    struct_block.extend(prop(b"model", model + b"\0"))
+    struct_block.extend(
+        prop(b"compatible", b"thwc,jz07uv10\0qcom,msm8916\0")
+    )
+    struct_block.extend(struct.pack(">I", 1) + b"aliases\0")
+    struct_block.extend(prop(b"mmc0", b"/soc@0/mmc@7824900\0"))
+    struct_block.extend(struct.pack(">I", 2))  # END_NODE aliases
+    soc_open = struct.pack(">I", 1) + b"soc@0\0"
+    struct_block.extend(soc_open + b"\0" * (-len(soc_open) % 4))
+    mmc_open = struct.pack(">I", 1) + b"mmc@7824900\0"
+    struct_block.extend(mmc_open + b"\0" * (-len(mmc_open) % 4))
+    struct_block.extend(prop(b"status", b"okay\0"))
+    struct_block.extend(prop(b"bus-width", struct.pack(">I", 8)))
+    struct_block.extend(prop(b"non-removable", b""))
+    struct_block.extend(prop(b"vmmc-supply", b"&pm8916_l8\0"))
+    struct_block.extend(prop(b"vqmmc-supply", b"&pm8916_l6\0"))
+    struct_block.extend(struct.pack(">I", 2))  # END_NODE mmc
+    struct_block.extend(struct.pack(">I", 2))  # END_NODE soc
+    struct_block.extend(struct.pack(">I", 2))  # END_NODE root
+    struct_block.extend(struct.pack(">I", 9))  # FDT_END
+
+    off_struct = 40 + 16
+    off_strings = off_struct + len(struct_block)
+    total = off_strings + len(strings)
+    header = struct.pack(
+        ">10I", 0xD00DFEED, total, off_struct, off_strings, 40, 17, 16, 0,
+        len(strings), len(struct_block),
+    )
+    return header + bytes(16) + bytes(struct_block) + bytes(strings)
+
+
+def make_combined(directory: Path, image: bytes, dtb: bytes,
+                  os_boot_bytes: bytes | None = None) -> Path:
     """A real combined lk2nd + qhypstub + OS image, built by the CI combiner."""
     combiner = _load_combiner()
     lk2nd = directory / "lk2nd.img"
@@ -110,7 +167,9 @@ def make_combined(directory: Path, image: bytes, dtb: bytes) -> Path:
     qhypstub = directory / "qhypstub.bin"
     qhypstub.write_bytes(b"qhypstub" + bytes(4096 - 8))
     os_boot = directory / "openwrt-boot.img"
-    os_boot.write_bytes(make_openwrt_boot(image, dtb))
+    os_boot.write_bytes(
+        os_boot_bytes if os_boot_bytes is not None else make_openwrt_boot(image, dtb)
+    )
     combined = directory / "boot.img"
     combiner.build_combined_boot(lk2nd, qhypstub, os_boot, combined)
     return combined
@@ -155,9 +214,15 @@ class FromCombinedTests(unittest.TestCase):
             return
         cls.image = make_image()
         cls.dtb = make_dtb()
+        # Build the OS boot payload once: a second gzip.compress() embeds a
+        # different mtime and the byte-identical cross-mode check would fail
+        # whenever the two calls straddled a one-second boundary.
+        cls.os_boot_bytes = make_android_boot(
+            make_kernel_blob(cls.image, cls.dtb), JZ_CMDLINE
+        )
         with tempfile.TemporaryDirectory() as tmp:
             cls.combined_bytes = make_combined(
-                Path(tmp), cls.image, cls.dtb
+                Path(tmp), cls.image, cls.dtb, os_boot_bytes=cls.os_boot_bytes
             ).read_bytes()
 
     def setUp(self):
@@ -201,7 +266,7 @@ class FromCombinedTests(unittest.TestCase):
 
     def test_output_matches_the_direct_os_boot_mode(self):
         os_boot = self.directory / "openwrt-boot.img"
-        os_boot.write_bytes(make_openwrt_boot(self.image, self.dtb))
+        os_boot.write_bytes(self.os_boot_bytes)
 
         from_combined = self.directory / "a.img"
         direct = self.directory / "b.img"
@@ -275,7 +340,11 @@ class OsBootTests(unittest.TestCase):
         return os_boot
 
     def test_moves_the_appended_fdt_into_the_second_stage(self):
-        os_boot = self._write_os_boot(make_kernel_blob(self.image, self.dtb))
+        # Compare against the very gzip stream that was written in: a second
+        # gzip.compress() call would embed a different mtime and break on a
+        # one-second boundary.
+        blob = make_kernel_blob(self.image, self.dtb)
+        os_boot = self._write_os_boot(blob)
         result = run_tool("--os-boot", str(os_boot), "--output", str(self.output))
         self.assertEqual(0, result.returncode, result.stderr)
 
@@ -284,7 +353,7 @@ class OsBootTests(unittest.TestCase):
         self.assertEqual(len(self.dtb), header["second_size"])
         self.assertEqual(self.dtb, second_stage(data))
         self.assertEqual(0, header["header_version"])
-        self.assertEqual(gzip.compress(self.image), kernel_blob(data))
+        self.assertEqual(blob[:-len(self.dtb)], kernel_blob(data))
         self.assertIn("root=/dev/mmcblk0p23", header["cmdline"])
 
     def test_default_cmdline_is_kept_from_the_template(self):
@@ -345,6 +414,137 @@ class OsBootTests(unittest.TestCase):
         result = run_tool("--os-boot", str(os_boot), "--output", str(self.output))
         self.assertNotEqual(0, result.returncode)
         self.assertIn("16 MiB", result.stderr)
+
+
+class UbootBootVerifyTests(unittest.TestCase):
+    """validate_uboot_boot: the verifier must accept the new layout and
+    reject the old one."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = PROJECT_ROOT / "tools/verify_jz07uv10_images.py"
+        if not path.exists():
+            return
+        spec = importlib.util.spec_from_file_location("verify_jz07uv10_images", path)
+        cls.verify = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.verify)
+        cls.image = make_image()
+        cls.dtb = make_dtb()
+
+    def setUp(self):
+        if not hasattr(self, "verify"):
+            self.fail("tools/verify_jz07uv10_images.py is missing")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write(self, kernel_blob: bytes, cmdline: str = JZ_CMDLINE,
+               second: bytes = b"") -> Path:
+        path = self.directory / "boot.img"
+        path.write_bytes(make_android_boot(kernel_blob, cmdline, second))
+        return path
+
+    def _uboot_boot(self, image: bytes | None = None, dtb: bytes | None = None) -> Path:
+        return self._write(
+            gzip.compress(image if image is not None else self.image),
+            second=dtb if dtb is not None else self.dtb,
+        )
+
+    def test_accepts_the_builder_layout(self):
+        errors = []
+        self.verify.validate_uboot_boot(self._uboot_boot(), errors)
+        self.assertEqual([], errors)
+
+    def test_deep_validates_the_second_stage_fdt(self):
+        good = self.directory / "good.img"
+        good.write_bytes(make_android_boot(
+            gzip.compress(self.image), JZ_CMDLINE, second=make_fdt()
+        ))
+        errors = []
+        self.verify.validate_uboot_boot(good, errors, deep=True)
+        self.assertEqual([], errors)
+
+        wrong_model = self.directory / "wrong-model.img"
+        wrong_model.write_bytes(make_android_boot(
+            gzip.compress(self.image), JZ_CMDLINE,
+            second=make_fdt(model=b"Some Other Stick"),
+        ))
+        errors = []
+        self.verify.validate_uboot_boot(wrong_model, errors, deep=True)
+        self.assertTrue(any("model" in error for error in errors), errors)
+
+    def test_rejects_a_missing_second_stage(self):
+        errors = []
+        self.verify.validate_uboot_boot(self._write(gzip.compress(self.image)), errors)
+        self.assertTrue(any("second" in error for error in errors), errors)
+
+    def test_rejects_a_second_stage_that_is_not_a_fdt(self):
+        errors = []
+        self.verify.validate_uboot_boot(self._uboot_boot(dtb=b"not a fdt" * 8), errors)
+        self.assertTrue(any("FDT" in error for error in errors), errors)
+
+    def test_rejects_a_kernel_that_is_not_gzip(self):
+        errors = []
+        self.verify.validate_uboot_boot(self._write(b"raw kernel" * 32), errors)
+        self.assertTrue(any("gzip" in error for error in errors), errors)
+
+    def test_rejects_a_wrong_root_device(self):
+        errors = []
+        self.verify.validate_uboot_boot(
+            self._write(gzip.compress(self.image), cmdline="root=/dev/mmcblk0p14 rw"),
+            errors,
+        )
+        self.assertTrue(
+            any("/dev/mmcblk0p23" in error for error in errors), errors
+        )
+
+    def test_rejects_oversized_output(self):
+        big = __import__("os").urandom(17 * 1024 * 1024)
+        big = big[:0x38] + ARM64_IMAGE_MAGIC + big[0x3C:]
+        errors = []
+        self.verify.validate_uboot_boot(
+            self._write(gzip.compress(big), second=self.dtb), errors
+        )
+        self.assertTrue(any("boot partition" in error for error in errors), errors)
+
+
+class UbootBootWorkflowTests(unittest.TestCase):
+    """The jz07uv10 CI package must ship the U-Boot-chain image as boot.img
+    and keep the lk2nd-chain combined image under a distinct name."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = (
+            PROJECT_ROOT / ".github/workflows/Build_高通410 imm.yml"
+        ).read_text(encoding="utf-8")
+        cls.flash_doc = PROJECT_ROOT / "tools/JZ07UV10-FLASH.md"
+
+    def test_workflow_builds_the_uboot_boot_image_from_the_os_payload(self):
+        self.assertIn("build_jz07uv10_uboot_boot.py", self.workflow)
+        self.assertIn("--os-boot flash_package/openwrt-boot.img", self.workflow)
+        self.assertIn("--output flash_package/boot.img", self.workflow)
+
+    def test_workflow_keeps_the_combined_image_under_a_distinct_name(self):
+        self.assertIn("--output flash_package/boot-lk2nd.img", self.workflow)
+        combiner = self.workflow.index("build_jz07uv10_boot.py")
+        block = self.workflow[combiner : combiner + 400]
+        self.assertNotIn("--output flash_package/boot.img", block)
+
+    def test_workflow_verifies_both_boot_images(self):
+        self.assertIn("--boot flash_package/boot.img", self.workflow)
+        self.assertIn("--lk2nd-combined flash_package/boot-lk2nd.img", self.workflow)
+
+    def test_the_flash_doc_ships_in_the_package(self):
+        text = self.flash_doc.read_text(encoding="utf-8")
+        for name in ("boot.img", "boot-lk2nd.img", "openwrt-boot.img", "boot"):
+            self.assertIn(name, text)
+        self.assertIn("U-Boot", text)
+        self.assertIn(
+            "cp \"$GITHUB_WORKSPACE/tools/JZ07UV10-FLASH.md\" flash_package/",
+            self.workflow,
+        )
 
 
 if __name__ == "__main__":
