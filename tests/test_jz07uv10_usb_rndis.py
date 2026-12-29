@@ -273,6 +273,17 @@ class RndisGadgetScriptTests(unittest.TestCase):
         )
         self.assertEqual("../init.d/jz07uv10-rndis-gadget", os.readlink(link))
 
+    def test_configfs_links_use_absolute_targets(self):
+        """configfs resolves symlink targets with kern_path() from the
+        calling process's cwd (fs/configfs/symlink.c).  A relative target
+        like ../../functions/rndis.usb0 breaks when the script runs from
+        any other directory -- seen on hardware: `ln: .../rndis.usb0: No
+        such file or directory` from a shell sitting in /root."""
+        for relative in ("ln -s ../../", "ln -s ../"):
+            self.assertNotIn(relative, self.text)
+        self.assertIn('ln -s "$G/functions/rndis.usb0"', self.text)
+        self.assertIn('ln -s "$G/configs/c.1"', self.text)
+
     def test_script_runs_after_usbgadget_mounts_configfs(self):
         """S05 ran before anything mounted configfs: the check found no
         usb_gadget directory and the script silently skipped (seen on

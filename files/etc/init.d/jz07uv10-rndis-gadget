@@ -113,8 +113,12 @@ start() {
 
 	printf '02:07:10:00:00:01\n' > "$G/functions/rndis.usb0/dev_addr" || true
 	printf '02:07:10:00:00:02\n' > "$G/functions/rndis.usb0/host_addr" || true
+	# The symlink target is resolved with kern_path() from the calling
+	# process's cwd (fs/configfs/symlink.c), so it must be absolute --
+	# a relative "../../functions/..." broke when the script ran from
+	# a shell sitting in /root (2026-12-29).
 	if [ ! -L "$G/configs/c.1/rndis.usb0" ]; then
-		ln -s ../../functions/rndis.usb0 "$G/configs/c.1/rndis.usb0" || {
+		ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0" || {
 			fail "cannot link the rndis function into the configuration"
 			return 1
 		}
@@ -135,7 +139,7 @@ start() {
 	printf 'RNDIS\n' > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" || true
 	printf '5162001\n' > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" || true
 	if [ ! -L "$G/os_desc/c.1" ]; then
-		ln -s ../configs/c.1 "$G/os_desc/c.1" || {
+		ln -s "$G/configs/c.1" "$G/os_desc/c.1" || {
 			fail "cannot link the configuration into os_desc"
 			return 1
 		}
