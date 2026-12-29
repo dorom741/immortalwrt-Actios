@@ -16,6 +16,7 @@ proper RNDIS gadget:
   * the packages the rootfs needs for a Linux host to talk to it.
 """
 
+import os
 import re
 import subprocess
 import unittest
@@ -222,6 +223,16 @@ class RndisGadgetScriptTests(unittest.TestCase):
     def test_script_waits_for_the_interface_to_appear(self):
         """The netdev shows up asynchronously once the gadget is bound."""
         self.assertIn("/sys/class/net/usb0", self.text)
+
+    def test_script_is_enabled_at_boot(self):
+        """OpenWrt only runs an init script when /etc/rc.d has a link for
+        it.  A script without one is dead code."""
+        link = PROJECT_ROOT / "files/etc/rc.d/S05jz07uv10-rndis-gadget"
+        self.assertTrue(
+            link.is_symlink(),
+            f"missing boot link {link}",
+        )
+        self.assertEqual("../init.d/jz07uv10-rndis-gadget", os.readlink(link))
 
 
 class RndisPackageTests(unittest.TestCase):
