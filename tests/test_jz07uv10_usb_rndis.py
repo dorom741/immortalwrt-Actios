@@ -239,6 +239,11 @@ class RndisGadgetScriptTests(unittest.TestCase):
         the host with a device that enumerates but never connects."""
         self.assertIn("another gadget already uses", self.text)
 
+    def test_script_scans_every_rndis_function_of_the_other_gadgets(self):
+        """A foreign gadget may name its function differently (rndis.usb1),
+        so the check has to look at all of them, not just usb0."""
+        self.assertIn("rndis.*", self.text)
+
     def test_script_is_enabled_at_boot(self):
         """OpenWrt only runs an init script when /etc/rc.d has a link for
         it.  A script without one is dead code."""

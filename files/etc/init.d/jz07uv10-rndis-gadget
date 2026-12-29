@@ -142,12 +142,15 @@ start() {
 	for other in "$GADGET_ROOT"/*; do
 		[ -d "$other" ] || continue
 		[ "$other" = "$G" ] && continue
-		other_ifname=$(cat "$other/functions/rndis.usb0/ifname" 2>/dev/null || true)
-		[ -n "$other_ifname" ] || continue
-		if [ "$other_ifname" = "$IFNAME" ]; then
-			fail "another gadget already uses $IFNAME"
-			return 1
-		fi
+		for other_func in "$other"/functions/rndis.*; do
+			[ -d "$other_func" ] || continue
+			other_ifname=$(cat "$other_func/ifname" 2>/dev/null || true)
+			[ -n "$other_ifname" ] || continue
+			if [ "$other_ifname" = "$IFNAME" ]; then
+				fail "another gadget already uses $IFNAME"
+				return 1
+			fi
+		done
 	done
 
 	ip link set dev "$IFNAME" up || {
