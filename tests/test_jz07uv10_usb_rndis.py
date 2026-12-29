@@ -217,12 +217,27 @@ class RndisGadgetScriptTests(unittest.TestCase):
     def test_script_brings_the_interface_up_without_assigning_an_address(self):
         """br-lan owns the addressing of the full system; the gadget script
         only has to make the link usable."""
-        self.assertIn("ip link set dev usb0 up", self.text)
+        self.assertIn("ip link set dev", self.text)
+        self.assertIn("up ||", self.text)
         self.assertNotIn("ip address add", self.text)
+        self.assertNotIn("ip addr add", self.text)
 
     def test_script_waits_for_the_interface_to_appear(self):
         """The netdev shows up asynchronously once the gadget is bound."""
-        self.assertIn("/sys/class/net/usb0", self.text)
+        self.assertIn("/sys/class/net/", self.text)
+        self.assertIn("sleep 1", self.text)
+
+    def test_script_learns_the_interface_name_instead_of_guessing_it(self):
+        """The kernel names the netdev "usb%d" and picks the first free
+        number, so usb0 is not guaranteed.  The configfs function reports
+        the name the kernel actually assigned."""
+        self.assertIn("ifname", self.text)
+
+    def test_script_refuses_to_take_over_a_foreign_interface(self):
+        """Another gadget may already own the netdev name.  Publishing a
+        second one would leave two gadgets fighting over the controller and
+        the host with a device that enumerates but never connects."""
+        self.assertIn("another gadget already uses", self.text)
 
     def test_script_is_enabled_at_boot(self):
         """OpenWrt only runs an init script when /etc/rc.d has a link for

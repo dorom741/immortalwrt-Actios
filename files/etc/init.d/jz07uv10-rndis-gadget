@@ -14,7 +14,8 @@
 START=05
 
 GADGET_NAME=jz07uv10
-G=/sys/kernel/config/usb_gadget/$GADGET_NAME
+GADGET_ROOT=/sys/kernel/config/usb_gadget
+G=$GADGET_ROOT/$GADGET_NAME
 CONFIGFS=/sys/kernel/config
 
 log() {
@@ -116,21 +117,43 @@ start() {
 		}
 	fi
 
-	# The netdev shows up asynchronously once the gadget is bound.
+	# The netdev shows up asynchronously once the gadget is bound.  The
+	# kernel names it "usb%d" and picks the first free number, so the
+	# name is not known in advance: another gadget may already hold
+	# usb0.  The configfs function exposes the name the kernel actually
+	# assigned through its ifname attribute.
 	i=0
-	while [ ! -e "/sys/class/net/usb0" ] && [ "$i" -lt 10 ]; do
+	IFNAME=""
+	while [ "$i" -lt 10 ]; do
+		IFNAME=$(cat "$G/functions/rndis.usb0/ifname" 2>/dev/null || true)
+		[ -n "$IFNAME" ] && [ -e "/sys/class/net/$IFNAME" ] && break
+		IFNAME=""
 		sleep 1
 		i=$((i + 1))
 	done
-	if [ ! -e "/sys/class/net/usb0" ]; then
-		fail "RNDIS interface usb0 did not appear"
+	if [ -z "$IFNAME" ]; then
+		fail "the RNDIS interface did not appear"
 		return 1
 	fi
 
-	ip link set dev usb0 up || {
-		fail "cannot bring usb0 up"
+	# Refuse to touch an interface that belongs to another gadget: two
+	# gadgets on one controller leave the host with a device that
+	# enumerates but never connects.
+	for other in "$GADGET_ROOT"/*; do
+		[ -d "$other" ] || continue
+		[ "$other" = "$G" ] && continue
+		other_ifname=$(cat "$other/functions/rndis.usb0/ifname" 2>/dev/null || true)
+		[ -n "$other_ifname" ] || continue
+		if [ "$other_ifname" = "$IFNAME" ]; then
+			fail "another gadget already uses $IFNAME"
+			return 1
+		fi
+	done
+
+	ip link set dev "$IFNAME" up || {
+		fail "cannot bring $IFNAME up"
 		return 1
 	}
 
-	log "RNDIS gadget ready on usb0 (VID 0x18d1, PID 0xd001)"
+	log "RNDIS gadget ready on $IFNAME (VID 0x18d1, PID 0xd001)"
 }
