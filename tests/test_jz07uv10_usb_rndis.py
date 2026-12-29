@@ -235,6 +235,55 @@ class RndisGadgetScriptTests(unittest.TestCase):
         self.assertEqual("../init.d/jz07uv10-rndis-gadget", os.readlink(link))
 
 
+class RndisAcceptanceScriptTests(unittest.TestCase):
+    """The on-device acceptance script: it has to check every point the
+    plan's Review Focus calls out, or a green run proves nothing."""
+
+    SCRIPT = PROJECT_ROOT / "tools/verify_jz07uv10_rndis.sh"
+
+    @classmethod
+    def setUpClass(cls):
+        if not cls.SCRIPT.exists():
+            return
+        cls.text = cls.SCRIPT.read_text(encoding="utf-8")
+
+    def setUp(self):
+        if not self.SCRIPT.exists():
+            self.fail(f"missing {self.SCRIPT}")
+
+    def test_script_exists_and_is_executable(self):
+        self.assertTrue(self.SCRIPT.exists())
+        self.assertTrue(os.access(self.SCRIPT, os.X_OK), "script is not executable")
+
+    def test_script_checks_the_usb_identifiers(self):
+        """The PID collision with ADB was the direct cause of the incident,
+        so the exact values have to be asserted, not just the presence of a
+        gadget."""
+        self.assertIn("0x18d1", self.text)
+        self.assertIn("0xd001", self.text)
+
+    def test_script_checks_that_exactly_one_gadget_is_bound(self):
+        """Two gadgets fighting over the UDC leave the host with a device
+        that enumerates but never connects."""
+        self.assertIn("usb_gadget", self.text)
+        self.assertIn("UDC", self.text)
+
+    def test_script_checks_the_network_interface(self):
+        self.assertIn("usb0", self.text)
+        self.assertIn("br-lan", self.text)
+
+    def test_script_reports_the_kernel_gadget_support(self):
+        """Whether the kernel was built with configfs at all has to be
+        visible, otherwise a missing RNDIS is indistinguishable from a
+        broken script."""
+        self.assertIn("configfs", self.text)
+        self.assertIn("uname", self.text)
+
+    def test_script_prints_a_summary_and_sets_the_exit_status(self):
+        self.assertIn("exit 0", self.text)
+        self.assertIn("exit 1", self.text)
+
+
 class RndisPackageTests(unittest.TestCase):
     """The rootfs needs the rndis host driver for a Linux host to talk to
     the gadget, and the gadget tooling for diagnosis and fallback."""
