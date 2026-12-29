@@ -8,8 +8,8 @@
 #
 # The identifiers below are the ones the rescue image already proved on real
 # hardware.  The addressing is not touched: on the full system br-lan owns
-# 192.168.1.1/24 and netifd attaches usb0 to it, so this script only has to
-# bring the link up.
+# 192.168.1.1/24 and netifd attaches the gadget interface to it, so this
+# script only has to bring the link up.
 
 START=05
 
