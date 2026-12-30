@@ -1,0 +1,125 @@
+diff --git a/core/adbd/usb_linux_client.c b/core/adbd/usb_linux_client.c
+index a981e96..4a0784b 100644
+--- a/core/adbd/usb_linux_client.c
++++ b/core/adbd/usb_linux_client.c
+@@ -44,6 +44,40 @@
+ 	 (((x) & 0x0000ff00u) <<  8) | (((x) & 0x000000ffu) << 24))
+ #endif
+ 
++/*
++ * Microsoft OS descriptors.
++ *
++ * Without them Windows has no way to learn what the ADB interface wants:
++ * the device ends up without a driver, the user has to install one by
++ * hand, and installing it on the composite device rather than on its
++ * interface keeps Windows from splitting the device into interfaces at
++ * all -- so adb.exe, which enumerates interfaces by the GUID below,
++ * finds nothing to talk to.
++ *
++ * The extended compatibility id names the driver to load (WinUSB), the
++ * extended property names the interface GUID that adb.exe looks for.
++ * The GUID is the one the upstream android_winusb.inf registers, so the
++ * same driver works whether it came from an INF or from the device.
++ */
++#define ADB_OS_DESC_GUID	"{F72FE0D4-CBCB-407d-8814-9ED673D0DD6B}"
++
++/* Layout of one extended property, as the kernel expects it: the size,
++ * the data type, the length of the name, the name, the length of the
++ * value and the value.  The value is sent as UTF-16 but the kernel
++ * accepts ASCII and converts it on the way out. */
++struct usb_os_desc_ext_prop {
++    uint32_t dwSize;
++    uint32_t dwPropertyDataType;
++    uint16_t wPropertyNameLength;
++    char bPropertyName[20];
++    uint32_t dwPropertyDataLength;
++    char bProperty[39];
++} __attribute__((packed));
++
++struct usb_ext_prop_values {
++    struct usb_os_desc_ext_prop guid;
++} __attribute__((packed));
++
+ struct usb_handle
+ {
+     adb_cond_t notify;
+@@ -63,19 +97,31 @@ struct usb_handle
+ };
+ 
+ static const struct {
+-    struct usb_functionfs_descs_head header;
++    struct usb_functionfs_descs_head_v2 header;
++    __le32 fs_count;
++    __le32 hs_count;
++    __le32 os_count;
+     struct {
+         struct usb_interface_descriptor intf;
+         struct usb_endpoint_descriptor_no_audio source;
+         struct usb_endpoint_descriptor_no_audio sink;
+     } __attribute__((packed)) fs_descs, hs_descs;
++    struct usb_os_desc_header os_header;
++    struct usb_ext_compat_desc os_desc;
++    struct usb_os_desc_header os_prop_header;
++    struct usb_ext_prop_values os_prop_values;
+ } __attribute__((packed)) descriptors = {
+     .header = {
+-        .magic = cpu_to_le32(FUNCTIONFS_DESCRIPTORS_MAGIC),
++        .magic = cpu_to_le32(FUNCTIONFS_DESCRIPTORS_MAGIC_V2),
+         .length = cpu_to_le32(sizeof(descriptors)),
+-        .fs_count = 3,
+-        .hs_count = 3,
++        .flags = cpu_to_le32(FUNCTIONFS_HAS_FS_DESC | FUNCTIONFS_HAS_HS_DESC |
++                              FUNCTIONFS_HAS_MS_OS_DESC),
+     },
++    .fs_count = 3,
++    .hs_count = 3,
++    /* One header for the extended compatibility id, one for the extended
++     * property that carries the interface GUID. */
++    .os_count = 2,
+     .fs_descs = {
+         .intf = {
+             .bLength = sizeof(descriptors.fs_descs.intf),
+@@ -128,6 +174,43 @@ static const struct {
+             .wMaxPacketSize = MAX_PACKET_SIZE_HS,
+         },
+     },
++    /* Extended compatibility id: tells Windows to load WinUSB for the
++     * interface this descriptor points at. */
++    .os_header = {
++        .interface = cpu_to_le32(0),
++        .dwLength = cpu_to_le32(sizeof(descriptors.os_header) +
++                                 sizeof(descriptors.os_desc)),
++        .bcdVersion = cpu_to_le32(1),
++        .wIndex = cpu_to_le32(4),
++        .bCount = cpu_to_le32(1),
++        .Reserved = cpu_to_le32(0),
++    },
++    .os_desc = {
++        .bFirstInterfaceNumber = 0,
++        .Reserved1 = cpu_to_le32(1),
++        .CompatibleID = {'W', 'I', 'N', 'U', 'S', 'B', '\0', '\0'},
++        .SubCompatibleID = {0},
++        .Reserved2 = {0},
++    },
++    /* Extended property: the interface GUID that adb.exe enumerates by. */
++    .os_prop_header = {
++        .interface = cpu_to_le32(0),
++        .dwLength = cpu_to_le32(sizeof(descriptors.os_prop_header) +
++                                 sizeof(descriptors.os_prop_values)),
++        .bcdVersion = cpu_to_le32(1),
++        .wIndex = cpu_to_le32(5),
++        .wCount = cpu_to_le16(1),
++    },
++    .os_prop_values = {
++        .guid = {
++            .dwSize = cpu_to_le32(sizeof(descriptors.os_prop_values.guid)),
++            .dwPropertyDataType = cpu_to_le32(1),
++            .wPropertyNameLength = cpu_to_le16(20),
++            .bPropertyName = "DeviceInterfaceGUID",
++            .dwPropertyDataLength = cpu_to_le32(39),
++            .bProperty = ADB_OS_DESC_GUID,
++        },
++    },
+ };
+ 
+ #define STR_INTERFACE_ "ADB Interface"

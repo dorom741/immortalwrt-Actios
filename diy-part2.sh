@@ -54,6 +54,24 @@ if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
   mkdir -p package/firmware/qcom-firmware-jz07uv10
   cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
 
+  # ADB 免驱：让 adbd 自己声明 MS OS 描述符，Windows 就能自己认出该给
+  # ADB 接口装哪个驱动，不必手工装驱动，也不必把驱动装在复合设备父节点
+  # 上（那样 Windows 根本不拆 &MI_xx 子接口，adb.exe 一条都扫不到）。
+  #
+  # adbd 来自 openstick feed，版本很老（android-tools 4.2.2 / 1.3.2），它
+  # 用的是 functionfs 的 v1 描述符格式 —— 那个格式根本没有 MS OS 描述符
+  # 的位置。OpenWrt 的标准 patch 机制会应用包目录下的 patches/，所以把
+  # 补丁放进去就行，不用改 feed 的 Makefile。
+  ADBD_PKG_DIR="package/feeds/openstick/android-tools"
+  if [ -d "$ADBD_PKG_DIR" ]; then
+    mkdir -p "$ADBD_PKG_DIR/patches"
+    cp "$GITHUB_WORKSPACE/patches/android-tools-adbd-ms-os-desc.patch" \
+      "$ADBD_PKG_DIR/patches/"
+  else
+    echo "错误：找不到 adbd 包目录 $ADBD_PKG_DIR" >&2
+    exit 1
+  fi
+
   # 管理 IP 改到 192.168.41.0/24：PC 接 USB 时通常自己的网络就在
   # 192.168.1.x，同网段会打架。config_generate 是上游生成 br-lan 地址的
   # 地方，改它比在板上跑脚本可靠：镜像里就是最终值。

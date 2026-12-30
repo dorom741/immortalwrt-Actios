@@ -460,6 +460,32 @@ jobs:
         }
         echo "USB configfs gadget support is present in the built kernel"
 
+    # ADB 免驱依赖 adbd 自己声明 MS OS 描述符。补丁是打到 feed 包上的，
+    # 编译时才会解压并应用 —— 补丁没生效的话，adbd 仍是旧版，镜像看起来
+    # 正常，但 Windows 认不出 ADB 接口，adb devices 永远为空。
+    # 所以对着编译产物断言一次。
+    - name: Verify the built adbd carries the MS OS descriptors
+      if: ${{ steps.compile.outputs.status == 'success' && !cancelled() }}
+      shell: bash
+      run: |
+        ADBD=$(find /mnt/openwrt/build_dir -type f -name adbd -path '*android-tools*' -print -quit)
+        if [ -z "$ADBD" ]; then
+          echo "错误：找不到编译出的 adbd" >&2
+          exit 1
+        fi
+        echo "adbd: $ADBD"
+        # DeviceInterfaceGUID 是 adb.exe 枚举接口的依据；没有它，Windows
+        # 装了驱动也扫不到设备。
+        strings "$ADBD" | grep -q 'F72FE0D4-CBCB-407d-8814-9ED673D0DD6B' || {
+          echo "错误：adbd 未携带 MS OS 描述符（ADB 无法免驱）" >&2
+          exit 1
+        }
+        strings "$ADBD" | grep -q 'DeviceInterfaceGUID' || {
+          echo "错误：adbd 未声明 DeviceInterfaceGUID 属性" >&2
+          exit 1
+        }
+        echo "adbd carries the MS OS descriptors"
+
     # 插桩轮需要单独拿到内核 Image 与设备 DTB 做 repack（flash_package/boot.img
     # 已是 U-Boot 可引导格式，无需 repack；插桩镜像的内核是单独构建的）。
     #
