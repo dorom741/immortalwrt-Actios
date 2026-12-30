@@ -58,3 +58,29 @@ UDC=$(cat $G/UDC); echo "" > $G/UDC; echo "$UDC" > $G/UDC   # 重新枚举
 ```
 
 验收脚本会额外检查三项：`functionfs` 已挂载、`ffs.adb` 已链入配置、`adbd` 在跑。
+
+## 网络
+
+固件里的 `br-lan` 是 `192.168.41.1/24`，DHCP **不下发默认网关和 DNS**（PC 接上
+USB 后保留自己的网关和 DNS，路由表零变化）。
+
+注意：这条规则对 `br-lan` 的所有客户端生效，**WiFi 客户端同样拿不到网关**。
+要恢复 WiFi 共享上网，删掉两条 `dhcp_option` 即可（一行 uci，完全可逆）：
+
+```sh
+uci del_list dhcp.lan.dhcp_option '3'
+uci del_list dhcp.lan.dhcp_option '6'
+/etc/init.d/dnsmasq restart
+```
+
+存量设备（不刷 p23）手动改网络，跑这几行即可：
+
+```sh
+uci set network.lan.ipaddr='192.168.41.1/24'
+uci add_list dhcp.lan.dhcp_option '3'
+uci add_list dhcp.lan.dhcp_option '6'
+uci commit network
+uci commit dhcp
+/etc/init.d/network restart
+/etc/init.d/dnsmasq restart
+```
