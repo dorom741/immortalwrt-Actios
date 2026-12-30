@@ -9,6 +9,9 @@
 # Republishing on every attach keeps the board's USB device the one the
 # host sees.
 
-[ "$ACTION" = add -a "$DEVTYPE" = usb_device ] || exit 0
+# hotplug-call sources the scripts of a subsystem, so this script runs
+# inside the hotplug-call shell.  An "exit" here would end that shell
+# and the scripts after ours would never run -- it has to be a return.
+[ "$ACTION" = add -a "$DEVTYPE" = usb_device ] || return 0
 
 /etc/init.d/jz07uv10-rndis-gadget reload >/dev/null 2>&1 || true

@@ -309,6 +309,16 @@ class RndisGadgetScriptTests(unittest.TestCase):
         self.assertIn("usb_device", text)
         self.assertIn("reload", text)
 
+    def test_hotplug_script_does_not_exit_the_hotplug_caller(self):
+        """hotplug-call sources the scripts of a subsystem, so a top
+        level "exit 0" would end the hotplug-call process and the
+        scripts after ours would never run.  The guard has to be a
+        return, and the script has to end normally."""
+        path = PROJECT_ROOT / "files/etc/hotplug.d/usb/10-jz07uv10-rndis"
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("exit 0", text)
+        self.assertIn("|| return 0", text)
+
     def test_hotplug_script_only_triggers_on_usb_devices(self):
         path = PROJECT_ROOT / "files/etc/hotplug.d/usb/10-jz07uv10-rndis"
         self.assertTrue(path.exists(), f"missing {path}")
