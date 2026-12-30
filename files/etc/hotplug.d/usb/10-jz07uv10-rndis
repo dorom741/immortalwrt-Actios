@@ -1,0 +1,14 @@
+#!/bin/sh
+
+# Republish the gadget when a USB host attaches.
+#
+# The board carries two gadget managers: gc, which is disabled because
+# it deletes every gadget it finds, and this service, which owns the
+# controller.  gc still has a hotplug hook that restarts it on USB
+# events, so the gadget may be gone by the time the host comes back.
+# Republishing on every attach keeps the board's USB device the one the
+# host sees.
+
+[ "$ACTION" = add -a "$DEVTYPE" = usb_device ] || exit 0
+
+/etc/init.d/jz07uv10-rndis-gadget reload >/dev/null 2>&1 || true

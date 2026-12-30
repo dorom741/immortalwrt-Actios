@@ -7,11 +7,16 @@
 # spoke ADB, and RNDIS never appeared.
 #
 # The identifiers below are the ones the rescue image already proved on real
-# hardware.  The addressing is not touched: on the full system br-lan owns
-# 192.168.1.1/24 and netifd attaches the gadget interface to it, so this
-# script only has to bring the link up.
+# hardware.  The addressing is not touched here: on the full system br-lan
+# owns 192.168.41.1/24 and netifd attaches the gadget interface to it, so
+# this script only has to bring the link up.
+
+# The publisher is a procd service: it can be stopped (which unbinds the
+# controller and removes the configfs tree), reloaded after a USB host
+# attaches, and inspected like every other service on the board.
 
 START=99
+USE_PROCD=1
 
 GADGET_NAME=jz07uv10
 GADGET_ROOT=/sys/kernel/config/usb_gadget
@@ -35,7 +40,7 @@ fail() {
 	return 1
 }
 
-start() {
+start_service() {
 	# Mount configfs first: at S05 nothing had mounted it yet, and the old
 	# order checked for /sys/kernel/config/usb_gadget before mounting --
 	# the script then silently skipped on every boot (2026-12-29, SBL log).
@@ -243,4 +248,47 @@ start() {
 	}
 
 	log "RNDIS gadget ready on $IFNAME (VID 0x18d1, PID 0xd001)"
+}
+
+stop_service() {
+	# Unbind first: a bound gadget keeps the controller busy and the
+	# next start would fail to take it.
+	if [ -w "$G/UDC" ]; then
+		echo "" > "$G/UDC" 2>/dev/null || true
+	fi
+
+	# configfs removes the attributes of a directory when the directory
+	# is removed, so the attributes must not be deleted by hand first:
+	# an rmdir over a directory that still holds files fails.  Only the
+	# symlinks have to go -- they are real entries in the tree.
+	rm -f "$G/os_desc/c.1" "$G/configs/c.1/ffs.adb" "$G/configs/c.1/rndis.usb0" 2>/dev/null || true
+
+	# The subdirectories are removed bottom up; every step is allowed to
+	# fail, because a leftover directory only makes the next start try
+	# again, while an aborted cleanup would leave the gadget half torn
+	# down.
+	rmdir "$G/functions/rndis.usb0/os_desc/interface.rndis" 2>/dev/null || true
+	rmdir "$G/functions/rndis.usb0/os_desc" 2>/dev/null || true
+	rmdir "$G/functions/rndis.usb0" "$G/functions/ffs.adb" 2>/dev/null || true
+	rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1/strings" 2>/dev/null || true
+	rmdir "$G/configs/c.1" "$G/configs" 2>/dev/null || true
+	rmdir "$G/strings/0x409" "$G/strings" 2>/dev/null || true
+	rmdir "$G" 2>/dev/null || true
+
+	# adbd holds the functionfs instance open; the mount goes away with
+	# it.
+	if grep -qs " /dev/usb-ffs/adb " /proc/mounts; then
+		umount /dev/usb-ffs/adb 2>/dev/null || true
+	fi
+
+	return 0
+}
+
+reload_service() {
+	stop_service
+	start_service
+}
+
+service_triggers() {
+	procd_add_reload_trigger jz07uv10-rndis-gadget
 }

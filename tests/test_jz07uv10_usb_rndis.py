@@ -246,6 +246,65 @@ class RndisGadgetScriptTests(unittest.TestCase):
         degraded_at = vtext.index('if [ "$adb_fails" -gt 0 ]; then')
         self.assertIn("exit 0", vtext[degraded_at:degraded_at + 200])
 
+    def test_script_is_a_procd_service(self):
+        """The gadget publisher is a service, so it can be stopped,
+        reloaded and watched like every other service on the board."""
+        self.assertIn("USE_PROCD=1", self.text)
+        self.assertIn("start_service()", self.text)
+
+    def test_script_can_stop_and_unbind(self):
+        self.assertIn("stop_service()", self.text)
+
+    def test_stop_removes_the_configfs_tree_with_rmdir(self):
+        """configfs removes the attributes of a directory when the
+        directory is removed, so removing them by hand first would make
+        the rmdir fail (the directory would not be empty)."""
+        stop = self.text[self.text.index("stop_service()"):]
+        self.assertIn("rmdir", stop)
+
+    def test_stop_only_removes_the_symlinks_by_hand(self):
+        """The symlinks are real entries in the tree and have to go, but
+        the configfs attributes must be left to the rmdir: deleting them
+        by hand would empty the directory in a way configfs does not
+        expect."""
+        stop = self.text[self.text.index("stop_service()"):]
+        removed = re.findall(r'rm -f [^\n]*?"(\$G/[^"]+)"', stop)
+        self.assertTrue(removed, "no symlink removal found in stop_service")
+        for path in removed:
+            self.assertNotIn("functions/", path)
+            self.assertNotIn("strings/", path)
+            self.assertNotIn("configs/c.1/strings", path)
+
+    def test_stop_removes_the_nested_os_desc_directory(self):
+        """The rndis function carries an os_desc/interface.rndis
+        directory.  An rmdir over a directory that still holds a
+        subdirectory fails, so the nested one has to go first."""
+        stop = self.text[self.text.index("stop_service()"):]
+        nested = stop.index("interface.rndis")
+        function = stop.index('"$G/functions/rndis.usb0"')
+        self.assertLess(nested, function)
+
+    def test_script_reloads_on_demand(self):
+        self.assertIn("reload_service()", self.text)
+
+    def test_script_declares_a_reload_trigger(self):
+        self.assertIn("service_triggers()", self.text)
+        self.assertIn("procd_add_reload_trigger", self.text)
+
+    def test_hotplug_script_reloads_the_gadget(self):
+        path = PROJECT_ROOT / "files/etc/hotplug.d/usb/10-jz07uv10-rndis"
+        self.assertTrue(path.exists(), f"missing {path}")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn('"$ACTION" = add', text)
+        self.assertIn("usb_device", text)
+        self.assertIn("reload", text)
+
+    def test_hotplug_script_only_triggers_on_usb_devices(self):
+        path = PROJECT_ROOT / "files/etc/hotplug.d/usb/10-jz07uv10-rndis"
+        self.assertTrue(path.exists(), f"missing {path}")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn('"$DEVTYPE" = usb_device', text)
+
     def test_script_binds_to_the_first_available_udc(self):
         self.assertIn("/sys/class/udc/", self.text)
         self.assertIn('> "$G/UDC"', self.text)
