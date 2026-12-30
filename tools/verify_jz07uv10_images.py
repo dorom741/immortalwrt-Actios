@@ -611,11 +611,16 @@ def write_diagnostic_rawprograms(output_dir, boot, system, lk2nd):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--boot", type=Path, required=True)
-    parser.add_argument("--system", type=Path, required=True)
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--system", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument(
+        "--boot-only",
+        action="store_true",
+        help="check the boot image alone; the other images are not needed",
+    )
     parser.add_argument("--kernel-config", type=Path)
-    parser.add_argument("--lk2nd", type=Path, required=True)
-    parser.add_argument("--qhypstub", type=Path, required=True)
+    parser.add_argument("--lk2nd", type=Path)
+    parser.add_argument("--qhypstub", type=Path)
     parser.add_argument("--lk2nd-combined", type=Path)
     parser.add_argument("--rawprogram-out", type=Path)
     parser.add_argument("--deep-validation", action="store_true")
@@ -623,6 +628,30 @@ def main():
     parser.add_argument("--diagnostics-out", type=Path)
     args = parser.parse_args()
     errors = []
+    if args.boot_only:
+        # The upgrade helper holds nothing but the boot image, so this
+        # mode checks exactly that: the format U-Boot boots from, the
+        # kernel address and the command line.
+        validate_uboot_boot(args.boot, errors, deep=args.deep_validation)
+        if errors:
+            for error in errors:
+                print(f"ERROR: {error}", file=sys.stderr)
+            return 1
+        print("OK: boot image matches the U-Boot boot layout")
+        print("NOTE: static validation is not evidence of successful hardware boot")
+        return 0
+    missing = [
+        name
+        for name, value in (
+            ("--system", args.system),
+            ("--manifest", args.manifest),
+            ("--lk2nd", args.lk2nd),
+            ("--qhypstub", args.qhypstub),
+        )
+        if value is None
+    ]
+    if missing:
+        parser.error("the following arguments are required: " + ", ".join(missing))
     if args.deep_validation and args.gpt is None:
         errors.append("--deep-validation requires --gpt")
     if args.gpt is not None:

@@ -84,3 +84,37 @@ uci commit dhcp
 /etc/init.d/network restart
 /etc/init.d/dnsmasq restart
 ```
+
+## 升级
+
+这台机器只有 512 MiB 内存，**整镜像 sysupgrade 走不通**（800 MiB 的 rootfs
+装不进 /tmp）。升级由主机侧工具 `tools/jz07uv10_upgrade.py` 完成，三步：
+
+```sh
+# 1. 备份配置（uci 设置，/etc/config）
+python3 tools/jz07uv10_upgrade.py backup --host 192.168.41.1 --out backup.tar.gz
+
+# 2. 刷分区（boot.img 刷前会被 verify_jz07uv10_images.py --boot-only 校验）
+python3 tools/jz07uv10_upgrade.py flash --boot boot.img --system system.img
+fastboot reboot
+
+# 3. 恢复配置
+python3 tools/jz07uv10_upgrade.py restore --host 192.168.41.1 --archive backup.tar.gz
+```
+
+只换 rootfs 就只传 `--system`；只换内核就只传 `--boot`。任一步失败立即停止，
+不会继续刷第二个分区。
+
+**保什么、丢什么**：配置（uci 设置）备份后能恢复；opkg 后装的包**会丢**
+（rootfs 被镜像整体替换），需要的话重新 `opkg install`。
+
+p22 是 U-Boot 引导的分区，运行中也能热刷（不需要 fastboot），刷前先校验：
+
+```sh
+python3 tools/verify_jz07uv10_images.py --boot-only --boot boot.img
+dd if=boot.img of=/dev/mmcblk0p22 conv=fsync
+```
+
+若 fastboot 刷 800 MiB 镜像因主机 RAM/USB 带宽失败，先把镜像稀疏化
+（`img2simg system.img system.simg`）再刷；产线的 `system.img` 本身已是
+Android sparse 格式。
