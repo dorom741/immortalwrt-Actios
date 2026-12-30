@@ -19,7 +19,7 @@ QHYPTUB_MAGIC = (0x6275747370796871).to_bytes(8, "little")
 LK2ND_PAYLOAD_LIMIT = LK2ND_OFFSET - QHYPTUB_SIZE
 SYSTEM_LBA = 429152
 SYSTEM_SECTORS = 1638400             # 800 MiB
-ROOTFS_MIB = 768
+ROOTFS_MIB = 800
 EXPECTED_ROOT = "root=/dev/mmcblk0p23"
 
 # Stable manifest names for the complete functional closure of the JZ07U_V10
