@@ -93,6 +93,7 @@ start() {
 	mkdir -p "$G/strings/0x409" \
 		"$G/configs/c.1/strings/0x409" \
 		"$G/functions/rndis.usb0" \
+		"$G/functions/ffs.adb" \
 		"$G/os_desc" || {
 		fail "cannot create the gadget directories"
 		return 1
@@ -122,6 +123,33 @@ start() {
 			fail "cannot link the rndis function into the configuration"
 			return 1
 		}
+	fi
+
+	# ADB over FunctionFS.  The daemon must have claimed ep0 before the
+	# gadget binds (gc, the stock manager, uses exactly this order:
+	# mount ffs, start adbd, wait, link the function, then enable).
+	# RNDIS is the primary link: any ADB failure here is logged and
+	# skipped, and the gadget is published RNDIS-only.
+	adb_ok=""
+	mkdir -p /dev/usb-ffs/adb
+	if grep -qs " /dev/usb-ffs/adb " /proc/mounts || \
+	   mount -t functionfs adb /dev/usb-ffs/adb; then
+		if [ -x /etc/init.d/adbd ] && /etc/init.d/adbd start; then
+			sleep 2
+			pgrep adbd >/dev/null && adb_ok=1
+		fi
+	else
+		log "cannot mount functionfs; adb unavailable, publishing RNDIS only"
+	fi
+	if [ -n "$adb_ok" ]; then
+		if [ ! -L "$G/configs/c.1/ffs.adb" ]; then
+			ln -s "$G/functions/ffs.adb" "$G/configs/c.1/ffs.adb" || {
+				fail "cannot link the adb function into the configuration"
+				adb_ok=""
+			}
+		fi
+	else
+		log "adb unavailable, publishing RNDIS only"
 	fi
 
 	# Microsoft OS descriptors make Windows select its inbox RNDIS driver.

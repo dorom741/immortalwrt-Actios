@@ -30,3 +30,31 @@ fastboot reboot
 | `FDT and ATAGS support not compiled in` 后复位 | 刷进 p22 的镜像 second 区没有 DTB（例如误刷 `boot-lk2nd.img` 或 `openwrt-boot.img`） | 重刷 `boot.img` |
 | `Kernel command line: lk2nd` + `size 332 KiB` | 同上——镜像头是 lk2nd 的 | 同上 |
 | `adb devices` 有设备但无网络 | legacy g_ether 的 VID/PID 撞 ADB ID | 2026-12 起的固件已改发 RNDIS（VID 0x18d1 / PID 0xd001），主机侧装 RNDIS 驱动 |
+
+## ADB
+
+设备侧是自动的：`/etc/init.d/jz07uv10-rndis-gadget`（S99）在发布 RNDIS 的同一个
+gadget 上追加一个 FunctionFS function，拉起 `adbd`。RNDIS 与 ADB 共用一条 USB
+复合设备，**ADB 起不来不影响 RNDIS**（设备照常发 RNDIS，只是没有 ADB）。
+
+Windows 侧需要一次性装驱动：这份 `adbd` 不带 Microsoft OS 描述符，无法像 RNDIS
+那样免驱。用 Zadig 选 `ADB Interface (FF/42/01)` → 装 **WinUSB**，之后
+`adb devices` 就能看到设备。
+
+Linux 主机不需要装驱动（内核 `rndis_host`/`usbfs` 已内建）。
+
+设备上手动验证（不重启，直接补一次发布）：
+
+```sh
+G=/sys/kernel/config/usb_gadget/jz07uv10
+mkdir -p /dev/usb-ffs/adb
+mount -t functionfs adb /dev/usb-ffs/adb
+mkdir -p $G/functions/ffs.adb
+ln -s $G/functions/ffs.adb $G/configs/c.1/ffs.adb
+/usr/bin/adbd -D &
+sleep 2
+UDC=$(cat $G/UDC); echo "" > $G/UDC; echo "$UDC" > $G/UDC   # 重新枚举
+/usr/bin/verify_jz07uv10_rndis.sh
+```
+
+验收脚本会额外检查三项：`functionfs` 已挂载、`ffs.adb` 已链入配置、`adbd` 在跑。

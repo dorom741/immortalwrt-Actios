@@ -177,12 +177,14 @@ class RndisGadgetScriptTests(unittest.TestCase):
     """The init script that publishes the gadget on the full system."""
 
     SCRIPT = PROJECT_ROOT / "files/etc/init.d/jz07uv10-rndis-gadget"
+    VERIFY = PROJECT_ROOT / "files/usr/bin/verify_jz07uv10_rndis.sh"
 
     @classmethod
     def setUpClass(cls):
         if not cls.SCRIPT.exists():
             return
         cls.text = cls.SCRIPT.read_text(encoding="utf-8")
+        cls.verify_text = cls.VERIFY.read_text(encoding="utf-8") if cls.VERIFY.exists() else ""
 
     def setUp(self):
         if not self.SCRIPT.exists():
@@ -196,6 +198,40 @@ class RndisGadgetScriptTests(unittest.TestCase):
         for value in EXPECTED_IDENTIFIERS:
             with self.subTest(value=value):
                 self.assertIn(value, self.text)
+
+    def test_script_mounts_functionfs_for_adb(self):
+        """adb uses FunctionFS: the ffs instance must be mounted before adbd
+        starts (the binary hardcodes /dev/usb-ffs/adb/ep0)."""
+        self.assertIn('mkdir -p /dev/usb-ffs/adb', self.text)
+        self.assertIn('mount -t functionfs adb /dev/usb-ffs/adb', self.text)
+        self.assertIn('grep -qs " /dev/usb-ffs/adb " /proc/mounts', self.text)
+
+    def test_script_starts_adbd_before_binding_the_udc(self):
+        """ffs requires the daemon to have claimed ep0 before the gadget binds;
+        gc's proven order is start_adbd (sleep 2) and only then enable."""
+        bind_at = self.text.index('printf \'%s\\n\' "$UDC" > "$G/UDC"')
+        adbd_at = self.text.index('/etc/init.d/adbd start')
+        ffs_link_at = self.text.index('ln -s "$G/functions/ffs.adb"')
+        self.assertLess(adbd_at, bind_at)
+        self.assertLess(ffs_link_at, bind_at)
+
+    def test_script_links_ffs_function_with_absolute_target(self):
+        # The function directory is created together with the other gadget
+        # directories, in one mkdir -p call.
+        mkdir_block = self.text[self.text.index('mkdir -p "$G/strings/0x409"'):]
+        mkdir_block = mkdir_block[:mkdir_block.index("|| {")]
+        self.assertIn('"$G/functions/ffs.adb"', mkdir_block)
+        self.assertIn('ln -s "$G/functions/ffs.adb" "$G/configs/c.1/ffs.adb"', self.text)
+
+    def test_script_keeps_rndis_when_adbd_fails(self):
+        """RNDIS is the primary link: if adbd cannot start, skip ADB and still
+        publish the RNDIS-only gadget instead of failing the whole boot."""
+        self.assertIn('adb unavailable, publishing RNDIS only', self.text)
+
+    def test_verify_checks_adb(self):
+        vtext = self.verify_text
+        self.assertIn('functionfs', vtext)
+        self.assertIn('pgrep', vtext)
 
     def test_script_binds_to_the_first_available_udc(self):
         self.assertIn("/sys/class/udc/", self.text)

@@ -176,6 +176,29 @@ else
 	fail "rndis_host driver is not loaded (a Linux host will not see the link)"
 fi
 
+# 6. ADB rides on the same gadget: the ffs instance must be mounted, the
+#    function linked into the configuration, and the daemon running.  A
+#    missing ADB does not invalidate RNDIS, but say what is not there.
+echo
+echo "--- adb ---"
+if grep -qs " /dev/usb-ffs/adb " /proc/mounts; then
+	pass "functionfs is mounted at /dev/usb-ffs/adb"
+else
+	fail "functionfs is not mounted at /dev/usb-ffs/adb (ADB unavailable)"
+fi
+
+if [ -L "$GADGET_DIR/$GADGET/configs/c.1/ffs.adb" ]; then
+	pass "the adb function is linked into the configuration"
+else
+	fail "the adb function is not linked into the configuration"
+fi
+
+if pgrep adbd >/dev/null 2>&1; then
+	pass "adbd is running"
+else
+	fail "adbd is not running"
+fi
+
 echo
 echo "--- log ---"
 logread 2>/dev/null | grep -i 'jz07uv10-rndis\|gadget' | tail -20
