@@ -233,6 +233,19 @@ class RndisGadgetScriptTests(unittest.TestCase):
         self.assertIn('functionfs', vtext)
         self.assertIn('pgrep', vtext)
 
+    def test_verify_does_not_fail_the_rndis_result_over_adb(self):
+        """ADB is a bonus on the same gadget: RNDIS is the primary link, so
+        a missing adbd must not turn an otherwise good RNDIS into FAIL."""
+        vtext = self.verify_text
+        self.assertIn("adb_fails", vtext)
+        self.assertIn("ADB: $((adb_checks - adb_fails))/$adb_checks", vtext)
+        # The RNDIS verdict is computed from the RNDIS failures, and the
+        # ADB failures only lead to a degraded -- but successful -- result.
+        self.assertIn('if [ "$fails" -gt 0 ]', vtext)
+        self.assertIn("RESULT: PASS (RNDIS ok, ADB degraded)", vtext)
+        degraded_at = vtext.index('if [ "$adb_fails" -gt 0 ]; then')
+        self.assertIn("exit 0", vtext[degraded_at:degraded_at + 200])
+
     def test_script_binds_to_the_first_available_udc(self):
         self.assertIn("/sys/class/udc/", self.text)
         self.assertIn('> "$G/UDC"', self.text)

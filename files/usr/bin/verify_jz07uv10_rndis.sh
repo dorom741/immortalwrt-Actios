@@ -177,26 +177,42 @@ else
 fi
 
 # 6. ADB rides on the same gadget: the ffs instance must be mounted, the
-#    function linked into the configuration, and the daemon running.  A
-#    missing ADB does not invalidate RNDIS, but say what is not there.
+#    function linked into the configuration, and the daemon running.
+#    ADB is a bonus on the same USB device, so its problems are counted
+#    separately: they are reported, but they do not turn a working RNDIS
+#    into a failure.
 echo
 echo "--- adb ---"
+adb_fails=0
+adb_checks=0
+
+adb_pass() {
+	adb_checks=$((adb_checks + 1))
+	echo "PASS  $1"
+}
+
+adb_fail() {
+	adb_checks=$((adb_checks + 1))
+	adb_fails=$((adb_fails + 1))
+	echo "FAIL  $1"
+}
+
 if grep -qs " /dev/usb-ffs/adb " /proc/mounts; then
-	pass "functionfs is mounted at /dev/usb-ffs/adb"
+	adb_pass "functionfs is mounted at /dev/usb-ffs/adb"
 else
-	fail "functionfs is not mounted at /dev/usb-ffs/adb (ADB unavailable)"
+	adb_fail "functionfs is not mounted at /dev/usb-ffs/adb (ADB unavailable)"
 fi
 
 if [ -L "$GADGET_DIR/$GADGET/configs/c.1/ffs.adb" ]; then
-	pass "the adb function is linked into the configuration"
+	adb_pass "the adb function is linked into the configuration"
 else
-	fail "the adb function is not linked into the configuration"
+	adb_fail "the adb function is not linked into the configuration"
 fi
 
 if pgrep adbd >/dev/null 2>&1; then
-	pass "adbd is running"
+	adb_pass "adbd is running"
 else
-	fail "adbd is not running"
+	adb_fail "adbd is not running"
 fi
 
 echo
@@ -211,5 +227,12 @@ if [ "$fails" -gt 0 ]; then
 	echo "RESULT: FAIL ($fails failed)"
 	exit 1
 fi
+if [ "$adb_fails" -gt 0 ]; then
+	echo "ADB: $((adb_checks - adb_fails))/$adb_checks checks passed" \
+		"($adb_fails failed; RNDIS is unaffected)"
+	echo "RESULT: PASS (RNDIS ok, ADB degraded)"
+	exit 0
+fi
+echo "ADB: $adb_checks/$adb_checks checks passed"
 echo "RESULT: PASS"
 exit 0
