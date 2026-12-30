@@ -31,4 +31,11 @@ uci add_list dhcp.lan.dhcp_option '6'
 uci commit network
 uci commit dhcp
 
+# openstick_tweak restarted the network while the defaults ran, so the
+# board is up with the old address by now.  Restart it to pick up the
+# new one, and dnsmasq after it, because dnsmasq reads the DHCP options
+# from the configuration the network just handed it.
+/etc/init.d/network restart
+/etc/init.d/dnsmasq restart
+
 exit 0

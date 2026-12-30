@@ -68,6 +68,26 @@ class NetDefaultsTests(unittest.TestCase):
         self.assertIn("WiFi", self.text)
         self.assertIn("dhcp_option", self.text)
 
+    def test_script_restarts_the_network_so_the_address_takes_effect(self):
+        # openstick_tweak restarts the network while the uci-defaults
+        # scripts run, so the network is already up with the old address
+        # by the time this script changes it.  Without a restart the
+        # board would keep 192.168.1.1.
+        # Only the commands count, not the examples in the comments.
+        commands = [
+            line.strip()
+            for line in self.text.splitlines()
+            if line.strip().startswith("/etc/init.d/")
+        ]
+        self.assertIn("/etc/init.d/network restart", commands)
+        self.assertIn("/etc/init.d/dnsmasq restart", commands)
+        # dnsmasq reads the DHCP options from its own configuration, so
+        # it has to come up after the network it serves.
+        self.assertLess(
+            commands.index("/etc/init.d/network restart"),
+            commands.index("/etc/init.d/dnsmasq restart"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
