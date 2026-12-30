@@ -291,6 +291,16 @@ class RndisGadgetScriptTests(unittest.TestCase):
         self.assertIn("service_triggers()", self.text)
         self.assertIn("procd_add_reload_trigger", self.text)
 
+    def test_gc_is_still_disabled(self):
+        """The first line of defence against gc taking the controller.
+        gc's hotplug hook restarts gc on every USB event, and gc
+        deletes every gadget it finds when it manages one -- so its
+        gadget management has to stay off.  This is a runtime setting,
+        so it cannot be baked into the image."""
+        path = PROJECT_ROOT / "files/etc/uci-defaults/50-jz07uv10-gc-gadget-off"
+        self.assertTrue(path.exists(), f"missing {path}")
+        self.assertIn("gc.config.enabled='0'", path.read_text(encoding="utf-8"))
+
     def test_hotplug_script_reloads_the_gadget(self):
         path = PROJECT_ROOT / "files/etc/hotplug.d/usb/10-jz07uv10-rndis"
         self.assertTrue(path.exists(), f"missing {path}")
