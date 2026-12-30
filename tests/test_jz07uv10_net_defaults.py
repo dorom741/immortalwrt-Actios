@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acceptance for the network defaults of the JZ07U_V10 full system.
+"""Acceptance for the network configuration of the JZ07U_V10 full system.
 
 Two things have to hold on the board:
 
@@ -9,9 +9,12 @@ Two things have to hold on the board:
   * the DHCP server hands out no default route and no DNS server, so a
     host that attaches over USB keeps its own gateway and resolver.
 
-The defaults run as a uci-defaults script, so the file name decides
-when it runs: "openstick_tweak" bridges usb0 into br-lan and sorts
-before "zz-", which is why the script is named the way it is.
+Both are static values, so they are baked into the image at build time
+instead of being applied by a script on the board: the management
+address is written into config_generate, the DHCP options into the
+dnsmasq configuration template.  A runtime script would have to fight
+the uci-defaults ordering (openstick_tweak bridges usb0 into br-lan
+and restarts the network) and would only take effect after a restart.
 """
 
 import subprocess
@@ -19,74 +22,65 @@ import unittest
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = PROJECT_ROOT / "files/etc/uci-defaults/zz-jz07uv10-net"
+DIY = PROJECT_ROOT / "diy-part2.sh"
+RUNTIME_SCRIPT = PROJECT_ROOT / "files/etc/uci-defaults/zz-jz07uv10-net"
 
 
 class NetDefaultsTests(unittest.TestCase):
-    """The uci-defaults script that renumbers br-lan and quiets DHCP."""
+    """The build time network configuration of the jz07uv10 profile."""
 
     @classmethod
     def setUpClass(cls):
-        if not SCRIPT.exists():
+        if not DIY.exists():
             return
-        cls.text = SCRIPT.read_text(encoding="utf-8")
+        cls.diy = DIY.read_text(encoding="utf-8")
 
     def setUp(self):
-        if not SCRIPT.exists():
-            self.fail(f"missing {SCRIPT}")
+        if not DIY.exists():
+            self.fail(f"missing {DIY}")
 
-    def test_defaults_file_exists_and_ordered_last(self):
-        # uci-defaults scripts run in file name order, so the script has
-        # to sort after "openstick_tweak" -- that one bridges usb0 into
-        # br-lan, and a script that ran earlier would be undone by the
-        # network restart it triggers.
-        self.assertTrue(SCRIPT.name.startswith("zz-"))
-        self.assertGreater(SCRIPT.name, "openstick_tweak")
+    def test_diy_part2_sets_the_management_address(self):
+        self.assertIn("192.168.41.1", self.diy)
+        self.assertIn("package/base-files/files/bin/config_generate", self.diy)
 
-    def test_lan_moved_to_192_168_41_1(self):
-        self.assertIn("network.lan.ipaddr='192.168.41.1/24'", self.text)
+    def test_diy_part2_suppresses_gateway_and_dns(self):
+        self.assertIn("dhcp.conf", self.diy)
+        self.assertIn("dhcp_option '3'", self.diy)
+        self.assertIn("dhcp_option '6'", self.diy)
 
-    def test_no_gateway_and_no_dns_over_dhcp(self):
-        # Option 3 is the router (gateway) and option 6 the DNS server.
-        # An empty value suppresses the option, which is how dnsmasq is
-        # told not to advertise them.
-        self.assertIn("add_list dhcp.lan.dhcp_option '3'", self.text)
-        self.assertIn("add_list dhcp.lan.dhcp_option '6'", self.text)
+    def test_diy_part2_verifies_every_sed(self):
+        """A sed that does not match must not pass silently: the build
+        would succeed and ship an image with the wrong address."""
+        self.assertIn("grep -q", self.diy)
 
-    def test_script_is_valid_sh(self):
+    def test_the_sed_only_runs_for_the_full_system(self):
+        """diy-part2.sh runs for every profile, so the network change has
+        to sit inside the jz07uv10 branch -- otherwise the images for
+        the other boards would get this board's address."""
+        sed_at = self.diy.index("192.168.41.1")
+        rescue_at = self.diy.index("JZ07UV10_RESCUE:-0")
+        self.assertLess(rescue_at, sed_at)
+
+    def test_the_runtime_defaults_script_is_gone(self):
+        """The build time configuration replaced the runtime script; a
+        leftover copy would apply the same values a second time."""
+        self.assertFalse(RUNTIME_SCRIPT.exists())
+
+    def test_the_dhcp_sed_matches_the_template(self):
+        """The sed has to match the template of the locked upstream tree.
+        The section is written "config dhcp lan" without quotes there;
+        a sed that expects quotes matches nothing and the build would
+        ship an image that still hands out a default route."""
+        self.assertIn("config dhcp lan", self.diy)
+        self.assertNotIn("config dhcp 'lan'", self.diy)
+
+    def test_diy_part2_is_valid_sh(self):
         result = subprocess.run(
-            ["sh", "-n", str(SCRIPT)],
+            ["bash", "-n", str(DIY)],
             capture_output=True,
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_comment_documents_the_wifi_tradeoff(self):
-        # The suppression applies to every client of br-lan, WiFi
-        # clients included.  The script has to say so and point at the
-        # one-line way to undo it.
-        self.assertIn("WiFi", self.text)
-        self.assertIn("dhcp_option", self.text)
-
-    def test_script_restarts_the_network_so_the_address_takes_effect(self):
-        # openstick_tweak restarts the network while the uci-defaults
-        # scripts run, so the network is already up with the old address
-        # by the time this script changes it.  Without a restart the
-        # board would keep 192.168.1.1.
-        # Only the commands count, not the examples in the comments.
-        commands = [
-            line.strip()
-            for line in self.text.splitlines()
-            if line.strip().startswith("/etc/init.d/")
-        ]
-        self.assertIn("/etc/init.d/network restart", commands)
-        self.assertIn("/etc/init.d/dnsmasq restart", commands)
-        # dnsmasq reads the DHCP options from its own configuration, so
-        # it has to come up after the network it serves.
-        self.assertLess(
-            commands.index("/etc/init.d/network restart"),
-            commands.index("/etc/init.d/dnsmasq restart"),
-        )
 
 
 if __name__ == "__main__":

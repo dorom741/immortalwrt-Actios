@@ -62,7 +62,8 @@ UDC=$(cat $G/UDC); echo "" > $G/UDC; echo "$UDC" > $G/UDC   # 重新枚举
 ## 网络
 
 固件里的 `br-lan` 是 `192.168.41.1/24`，DHCP **不下发默认网关和 DNS**（PC 接上
-USB 后保留自己的网关和 DNS，路由表零变化）。
+USB 后保留自己的网关和 DNS，路由表零变化）。这两个值是**编译期写进镜像**的
+（改 `config_generate` 与 dnsmasq 的配置模板），刷完即生效，不需要任何额外操作。
 
 注意：这条规则对 `br-lan` 的所有客户端生效，**WiFi 客户端同样拿不到网关**。
 要恢复 WiFi 共享上网，删掉两条 `dhcp_option` 即可（一行 uci，完全可逆）：
@@ -73,7 +74,7 @@ uci del_list dhcp.lan.dhcp_option '6'
 /etc/init.d/dnsmasq restart
 ```
 
-存量设备（不刷 p23）手动改网络，跑这几行即可：
+存量设备（不刷 p23）手动改网络，跑这几行即可（效果与刷机相同）：
 
 ```sh
 uci set network.lan.ipaddr='192.168.41.1/24'

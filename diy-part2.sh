@@ -53,6 +53,27 @@ if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
   # JZ07U_V10 专用基带固件包（基带取自本机原厂 NON-HLOS 备份）
   mkdir -p package/firmware/qcom-firmware-jz07uv10
   cp -r "$GITHUB_WORKSPACE/package-overlay/firmware/qcom-firmware-jz07uv10/." package/firmware/qcom-firmware-jz07uv10/
+
+  # 管理 IP 改到 192.168.41.0/24：PC 接 USB 时通常自己的网络就在
+  # 192.168.1.x，同网段会打架。config_generate 是上游生成 br-lan 地址的
+  # 地方，改它比在板上跑脚本可靠：镜像里就是最终值。
+  sed -i 's/192\.168\.1\.1/192.168.41.1/g' package/base-files/files/bin/config_generate
+  grep -q '192.168.41.1' package/base-files/files/bin/config_generate || {
+    echo "错误：管理 IP sed 未生效（config_generate）" >&2
+    exit 1
+  }
+
+  # DHCP 不下发默认网关与 DNS：PC 接上 USB 后保留自己的网关和 DNS，
+  # 路由表零变化。空值即"不下发该选项"。这是静态配置，同样写进
+  # 镜像，不在板上跑脚本。
+  DHCP_CONF=package/network/services/dnsmasq/files/dhcp.conf
+  if ! grep -q "option dhcp_option '3'" "$DHCP_CONF"; then
+    sed -i "s|^\(config dhcp lan\)|\1\n\toption dhcp_option '3'\n\toption dhcp_option '6'|" "$DHCP_CONF"
+  fi
+  grep -q "option dhcp_option '3'" "$DHCP_CONF" || {
+    echo "错误：DHCP 选项 sed 未生效（$DHCP_CONF）" >&2
+    exit 1
+  }
 fi
 
 # 添加 JZ07U_V10 设备支持（DTS + device profile）
