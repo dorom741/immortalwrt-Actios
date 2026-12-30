@@ -17,6 +17,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = PROJECT_ROOT / "config/jz07uv10.config"
 VERIFY = PROJECT_ROOT / "tools/verify_jz07uv10_images.py"
+WORKFLOW = PROJECT_ROOT / ".github/workflows/Build_高通410 imm.yml"
 
 PARTITION_MIB = 800
 
@@ -30,6 +31,9 @@ class ImageSizeTests(unittest.TestCase):
             return
         cls.config = CONFIG.read_text(encoding="utf-8")
         cls.verify = VERIFY.read_text(encoding="utf-8") if VERIFY.exists() else ""
+        cls.workflow = (
+            WORKFLOW.read_text(encoding="utf-8") if WORKFLOW.exists() else ""
+        )
 
     def setUp(self):
         if not CONFIG.exists():
@@ -52,6 +56,39 @@ class ImageSizeTests(unittest.TestCase):
         match = re.search(r"^ROOTFS_MIB = (\d+)$", self.verify, re.M)
         self.assertIsNotNone(match, "ROOTFS_MIB is not defined in the verify tool")
         self.assertEqual(int(match.group(1)), PARTITION_MIB)
+
+    def test_the_ci_asserts_the_same_size(self):
+        """The CI checks the built .config against a list of expected
+        values, and it aborts the whole run when one of them is off.
+        The rootfs size is in that list, so the value there has to be
+        the one the profile builds -- otherwise the build succeeds and
+        the packaging step kills it."""
+        match = re.search(
+            r"^\s*CONFIG_TARGET_ROOTFS_PARTSIZE=(\d+)$", self.workflow, re.M
+        )
+        self.assertIsNotNone(
+            match, "the CI does not assert CONFIG_TARGET_ROOTFS_PARTSIZE"
+        )
+        self.assertEqual(
+            int(match.group(1)),
+            PARTITION_MIB,
+            "the CI asserts a different rootfs size than the profile builds",
+        )
+
+    def test_every_ci_assertion_matches_the_profile(self):
+        """The CI holds a list of .config values it insists on.  Each of
+        them is a fact about the profile, so it lives in two places and
+        can drift -- and when it does, the build itself succeeds and only
+        the packaging step fails, an hour later.  A wrong rootfs size in
+        that list is what broke the 800 MiB image."""
+        listed = re.findall(r"^\s*(CONFIG_[A-Za-z0-9_]+=\S+)$", self.workflow, re.M)
+        self.assertTrue(listed, "no .config assertions found in the CI workflow")
+        for entry in listed:
+            self.assertIn(
+                entry,
+                self.config,
+                f"the CI asserts {entry}, but the profile does not set it",
+            )
 
     def test_verify_tool_keeps_the_partition_capacity(self):
         # The partition stays 800 MiB; only the image grows to match it.
