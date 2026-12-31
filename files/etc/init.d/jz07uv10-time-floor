@@ -1,12 +1,9 @@
 #!/bin/sh /etc/rc.common
 # JZ07U_V10 开机时间下限。
 #
-# 本机没有电池备份的 RTC：每次上电时钟都从 1970 附近开始，HTTPS 证书会被
-# 判成 "not yet valid"，`opkg update` 报 "SSL verify error: certificate is
-# not yet valid"（wget 返回 5）。构建期（diy-part2.sh）把构建时刻烙进下面
-# 的 TIME_FLOOR；本脚本 START=05，在系统初始化早期把时钟抬到不早于构建时
-# 刻。sysntpd（busybox ntpd，默认 enabled=1）在网络可用后把时钟收敛到真
-# 实时间。下限在镜像发布后只可能是过去时刻，永远不会超前。
+# 设备曾从 1970 年启动，旧 rootfs 的 /etc 文件时间也是上游源码提交时间，
+# 可能早于软件源证书的生效日期。TIME_FLOOR 由构建脚本写入，START=05 在
+# 系统初始化早期提高过旧的时钟。网络可用后仍由 sysntpd 校准真实时间。
 #
 # TIME_FLOOR 仍是占位符（救援镜像或其他机型误带本脚本）时直接跳过。
 

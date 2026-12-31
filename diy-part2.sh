@@ -31,12 +31,12 @@ sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/M
 # git clone https://github.com/lkiuyu/luci-app-temp-status package/luci-app-temp-status
 # git clone https://github.com/lkiuyu/DbusSmsForwardCPlus package/DbusSmsForwardCPlus
 
-# 首启时间下限：本机无电池 RTC，每次上电时钟都从 1970 附近开始，HTTPS
-# 证书全部"尚未生效"，opkg update 报 SSL verify error / wget returned 5。
+# 开机时间下限：实机曾从 1970 年启动，导致 opkg update 的 HTTPS 证书
+# 被判为尚未生效（wget returned 5）。
 # 把构建时刻烙进 files/etc/init.d/jz07uv10-time-floor（START=05，每次开
 # 机把时钟抬到不早于构建时刻），sysntpd（默认启用）随后收敛到真实时间。
 # 仅完整系统注入；救援与其他机型移除该脚本，保持 rootfs 与上游一致。
-if [ "${PROFILE:-}" = "jz07uv10" ]; then
+if [ "${PROFILE:-}" = "jz07uv10" ] && [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
   BUILD_EPOCH="$(date +%s)"
   sed -i "s/__JZ07UV10_TIME_FLOOR__/${BUILD_EPOCH}/" files/etc/init.d/jz07uv10-time-floor
   grep -Fq 'date -s @"$TIME_FLOOR"' files/etc/init.d/jz07uv10-time-floor || {
