@@ -96,6 +96,11 @@ def seed_openwrt_tree(root: Path, profile_mk_marker: str = "openstick-jz07uv10")
     (root / "files/etc/uci-defaults/40_luci-theme-liquid-default").write_text(
         "#!/bin/sh\n", encoding="utf-8"
     )
+    (root / "files/etc/init.d").mkdir(parents=True)
+    (root / "files/etc/init.d/jz07uv10-time-floor").write_text(
+        'TIME_FLOOR="__JZ07UV10_TIME_FLOOR__"\ndate -s @"$TIME_FLOOR"\n',
+        encoding="utf-8",
+    )
     (root / "files/www").mkdir(parents=True)
     (root / "files/www/index.html").write_text("guide", encoding="utf-8")
     (root / "files/www/content.json").write_text("{}", encoding="utf-8")

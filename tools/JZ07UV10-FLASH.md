@@ -30,6 +30,7 @@ fastboot reboot
 | `FDT and ATAGS support not compiled in` 后复位 | 刷进 p22 的镜像 second 区没有 DTB（例如误刷 `boot-lk2nd.img` 或 `openwrt-boot.img`） | 重刷 `boot.img` |
 | `Kernel command line: lk2nd` + `size 332 KiB` | 同上——镜像头是 lk2nd 的 | 同上 |
 | `adb devices` 有设备但无网络 | legacy g_ether 的 VID/PID 撞 ADB ID | 2026-12 起的固件已改发 RNDIS（VID 0x18d1 / PID 0xd001），主机侧装 RNDIS 驱动 |
+| `opkg update` 报 `SSL verify error: certificate is not yet valid`（wget 返回 5） | 本机无电池 RTC，开机时钟停在 1970，证书尚未生效 | 新固件开机自动把时钟抬到构建时刻，NTP 可用后自动校准；旧固件可先 `date -s @<unix 秒>` 再 `opkg update` |
 
 ## ADB
 

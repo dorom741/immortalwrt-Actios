@@ -31,6 +31,26 @@ sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/M
 # git clone https://github.com/lkiuyu/luci-app-temp-status package/luci-app-temp-status
 # git clone https://github.com/lkiuyu/DbusSmsForwardCPlus package/DbusSmsForwardCPlus
 
+# 首启时间下限：本机无电池 RTC，每次上电时钟都从 1970 附近开始，HTTPS
+# 证书全部"尚未生效"，opkg update 报 SSL verify error / wget returned 5。
+# 把构建时刻烙进 files/etc/init.d/jz07uv10-time-floor（START=05，每次开
+# 机把时钟抬到不早于构建时刻），sysntpd（默认启用）随后收敛到真实时间。
+# 仅完整系统注入；救援与其他机型移除该脚本，保持 rootfs 与上游一致。
+if [ "${PROFILE:-}" = "jz07uv10" ]; then
+  BUILD_EPOCH="$(date +%s)"
+  sed -i "s/__JZ07UV10_TIME_FLOOR__/${BUILD_EPOCH}/" files/etc/init.d/jz07uv10-time-floor
+  grep -Fq 'date -s @"$TIME_FLOOR"' files/etc/init.d/jz07uv10-time-floor || {
+    echo "错误：时间下限脚本缺少 date -s 逻辑" >&2
+    exit 1
+  }
+  if grep -q '__JZ07UV10_TIME_FLOOR__' files/etc/init.d/jz07uv10-time-floor; then
+    echo "错误：时间下限占位符未被替换" >&2
+    exit 1
+  fi
+else
+  rm -f files/etc/init.d/jz07uv10-time-floor
+fi
+
 # 救援 rootfs 只依赖 OpenWrt 核心包；不引入任何 feed 或自定义 feed 包，
 # 避免 feed 的默认包/伪包选项（如 LuCI TLS provider）重新选中无关依赖。
 if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
