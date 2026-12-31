@@ -142,6 +142,16 @@ def parse_dhcp_lan(dhcp_conf: str) -> str:
 class NetDefaultsTests(unittest.TestCase):
     """The build time network configuration of the jz07uv10 profile."""
 
+    def test_explicit_management_address_may_share_the_upstream_prefix(self):
+        for address in ("192.168.1.1", "192.168.1.10"):
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                seed_openwrt_tree(root)
+                run = run_diy(root, "jz07uv10", custom_ip=address)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                cfg = (root / "package/base-files/files/bin/config_generate").read_text()
+                self.assertIn(f'lan) ipad=${{ipaddr:-"{address}"}} ;;', cfg)
+
     @classmethod
     def setUpClass(cls):
         if not DIY.exists():

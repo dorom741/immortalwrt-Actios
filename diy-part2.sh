@@ -137,15 +137,16 @@ PY
 
     # 管理 IP 默认 192.168.41.1；显式 __ip__ 经 CUSTOM_IP 汇聚到同一次改写。
     EFFECTIVE_IP="${CUSTOM_IP:-192.168.41.1}"
-    sed -i "s/192\.168\.1\.1/${EFFECTIVE_IP}/g" package/base-files/files/bin/config_generate
-    grep -Fq "$EFFECTIVE_IP" package/base-files/files/bin/config_generate || {
+    CONFIG_GENERATE=package/base-files/files/bin/config_generate
+    grep -Fq 'lan) ipad=${ipaddr:-"192.168.1.1"} ;;' "$CONFIG_GENERATE" || {
+      echo "错误：找不到 config_generate 的 LAN 默认地址" >&2
+      exit 1
+    }
+    sed -i '/lan) ipad=/s/"192\.168\.1\.1"/"'"$EFFECTIVE_IP"'"/' "$CONFIG_GENERATE"
+    grep -Fq 'lan) ipad=${ipaddr:-"'"$EFFECTIVE_IP"'"} ;;' "$CONFIG_GENERATE" || {
       echo "错误：管理 IP 改写未生效（config_generate -> $EFFECTIVE_IP）" >&2
       exit 1
     }
-    if grep -Fq '192.168.1.1' package/base-files/files/bin/config_generate; then
-      echo "错误：config_generate 仍残留 192.168.1.1" >&2
-      exit 1
-    fi
 
     # DHCP 不下发默认网关与 DNS：仅改写 config dhcp lan 段，使用两条 list dhcp_option。
     DHCP_CONF=package/network/services/dnsmasq/files/dhcp.conf
@@ -201,16 +202,9 @@ if [ ! -d /www/luci-static/liquid ]; then
 fi
 
 current_theme=$(uci -q get luci.main.mediaurlbase)
-case "$current_theme" in
-	""|/luci-static/bootstrap|/luci-static/liquid)
-		uci set luci.main.mediaurlbase=/luci-static/argon
-		;;
-	*)
-		if [ ! -d "/www${current_theme}" ]; then
-			uci set luci.main.mediaurlbase=/luci-static/argon
-		fi
-		;;
-esac
+if [ -z "$current_theme" ] || [ ! -d "/www${current_theme}" ]; then
+	uci set luci.main.mediaurlbase=/luci-static/argon
+fi
 
 uci commit luci
 exit 0

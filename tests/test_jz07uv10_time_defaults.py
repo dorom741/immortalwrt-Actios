@@ -61,6 +61,21 @@ class TimeFloorTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_boot_raises_a_stale_clock_without_rewinding_a_valid_clock(self):
+        floor = 1798675200
+        script = self.init.replace(PLACEHOLDER, str(floor))
+        for now, expected in ((726, f"-s @{floor}\n"), (floor, ""), (floor + 3600, "")):
+            with self.subTest(now=now):
+                result = subprocess.run(
+                    ["sh", "-c", '''
+date() {
+    if [ "$1" = +%s ]; then printf '%s\\n' "$NOW"; else printf '%s\\n' "$*"; fi
+}
+''' + script + "\nstart\n"],
+                    env={"NOW": str(now)}, capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout, expected)
+
     def test_diy_bakes_the_epoch_only_for_the_full_profile(self):
         # Full system: the placeholder is replaced with the build epoch.
         with tempfile.TemporaryDirectory() as tmp:
