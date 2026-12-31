@@ -1,0 +1,2 @@
+config power 'main'
+	option light_timeout '30'

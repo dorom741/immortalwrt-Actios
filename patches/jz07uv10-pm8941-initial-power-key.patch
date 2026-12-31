@@ -1,0 +1,51 @@
+From: MF601-lab <mf601-lab@local>
+Subject: [PATCH] input: expose a held JZ07U_V10 power key at boot
+
+The power key is edge-triggered. Seed the JZ07U_V10 input state from PON
+before enabling the IRQ so an early evdev reader can see a hold that
+started before Linux attached. Leave the existing release handling and
+PMIC reset configuration intact. This is a downstream board change.
+
+--- a/drivers/input/misc/pm8941-pwrkey.c
++++ b/drivers/input/misc/pm8941-pwrkey.c
+@@ -248,6 +248,8 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
+ 	struct device_node *regmap_node;
+ 	const __be32 *addr;
+ 	u32 req_delay, mask, delay_shift;
++	unsigned int status;
++	bool seed_key;
+ 	int error;
+ 
+ 	if (of_property_read_u32(pdev->dev.of_node, "debounce", &req_delay))
+@@ -376,9 +378,13 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
++	seed_key = pwrkey->code == KEY_POWER &&
++		   of_machine_is_compatible("thwc,jz07uv10");
++
+ 	error = devm_request_threaded_irq(&pdev->dev, pwrkey->irq,
+ 					  NULL, pm8941_pwrkey_irq,
+-					  IRQF_ONESHOT,
++					  IRQF_ONESHOT |
++					  (seed_key ? IRQF_NO_AUTOEN : 0),
+ 					  pwrkey->data->name, pwrkey);
+ 	if (error) {
+ 		dev_err(&pdev->dev, "failed requesting IRQ: %d\n", error);
+@@ -392,6 +398,16 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
+ 		return error;
+ 	}
+ 
++	if (seed_key) {
++		if (!regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS,
++				 &status) && (status & pwrkey->data->status_bit)) {
++			pwrkey->last_status = true;
++			input_report_key(pwrkey->input, KEY_POWER, 1);
++			input_sync(pwrkey->input);
++		}
++		enable_irq(pwrkey->irq);
++	}
++
+ 	if (pwrkey->data->supports_ps_hold_poff_config) {
+ 		pwrkey->reboot_notifier.notifier_call = pm8941_reboot_notify;
+ 		error = register_reboot_notifier(&pwrkey->reboot_notifier);

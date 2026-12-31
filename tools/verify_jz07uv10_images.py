@@ -42,6 +42,7 @@ REQUIRED_PACKAGES = {
     "iptables-mod-tproxy",
     "iptables-nft",
     "iw",
+    "jz07uv10-powerd",
     "kmod-br-netfilter",
     "kmod-cfg80211",
     "kmod-crypto-acompress",
@@ -517,6 +518,10 @@ def validate_kernel_config(path, errors):
     required = {
         "CONFIG_BATTERY_PM8916_BMS_VM": "y",
         "CONFIG_CHARGER_PM8916_LBC": "y",
+        "CONFIG_INPUT_EVDEV": "y",
+        "CONFIG_INPUT_PM8941_PWRKEY": "y",
+        "CONFIG_LEDS_GPIO": "y",
+        "CONFIG_LEDS_TRIGGER_TIMER": "y",
         "CONFIG_USB_ETH_RNDIS": "y",
         "CONFIG_USB_FUNCTIONFS_RNDIS": "y",
     }

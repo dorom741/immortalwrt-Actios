@@ -96,28 +96,26 @@
 };
 
 /*
- * The leds node itself comes from msm8916-ufi.dtsi; only the three
- * colour LEDs are overridden below. The SIM control pins are NOT
- * declared as gpio-leds children: they are owned by the mpss
- * pinctrl (sim_ctrl_default) further down. A GPIO claimed by two
- * subsystems has ambiguous ownership and the selection state becomes
- * unpredictable depending on probe order.
+ * Only the measured power LEDs belong to this driver. The WLAN and
+ * signal LEDs remain unclaimed until their trigger policy is defined.
  */
 
 &button_restart {
 	gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
 };
 
+&leds {
+	/delete-node/ led-b;
+};
+
 &led_r {
-	gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+	gpios = <&tlmm 114 GPIO_ACTIVE_HIGH>;
+	default-state = "off";
 };
 
 &led_g {
-	gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
-};
-
-&led_b {
-	gpios = <&tlmm 7 GPIO_ACTIVE_HIGH>;
+	gpios = <&tlmm 115 GPIO_ACTIVE_HIGH>;
+	function = LED_FUNCTION_POWER;
 };
 
 &button_default {
@@ -125,15 +123,8 @@
 	bias-pull-down;
 };
 
-/*
- * Only the three LEDs live on these pins. All four SIM control pins are
- * owned by sim_ctrl_default below and must not be listed here as well:
- * two pinctrl states configuring the same pin means whichever probes
- * last wins. In particular, gpio23 has no gpio-leds child, so leaving it
- * here would select the pin without giving it a driver or a level.
- */
 &gpio_leds_default {
-	pins = "gpio6","gpio7","gpio8";
+	pins = "gpio114", "gpio115";
 };
 
 /*

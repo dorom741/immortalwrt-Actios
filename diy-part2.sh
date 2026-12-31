@@ -256,6 +256,13 @@ PY
       echo "错误：JZ07U_V10 无线默认热点 patch 未生效" >&2
       exit 1
     }
+
+    mkdir -p package/utils/jz07uv10-powerd files/etc/rc.button
+    cp -r "$GITHUB_WORKSPACE/package-overlay/utils/jz07uv10-powerd/." \
+      package/utils/jz07uv10-powerd/
+    # The PM8916 evdev listener owns KEY_POWER in this image.
+    printf '#!/bin/sh\nexit 0\n' > files/etc/rc.button/power
+    chmod 0755 files/etc/rc.button/power
   elif [ -n "${CUSTOM_IP:-}" ]; then
     sed -i "s/192\.168\.1\.1/${CUSTOM_IP}/g" package/base-files/files/bin/config_generate
     grep -Fq "$CUSTOM_IP" package/base-files/files/bin/config_generate || {
@@ -270,6 +277,20 @@ fi
 # make defconfig 会静默把 DEVICE_openstick-jz07uv10 裁掉，CI 却"成功"产出
 # 默认机型（ufi003）的固件 —— 那是一份没有基带、也不是本机型号的固件。
 cp "$GITHUB_WORKSPACE/dts/msm8916-thwc-jz07uv10.dts" target/linux/msm89xx/dts/
+if [ "${PROFILE:-}" = "jz07uv10" ] && [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
+  cat >> target/linux/msm89xx/dts/msm8916-thwc-jz07uv10.dts <<'EOF'
+
+&led_g {
+	linux,default-trigger = "timer";
+};
+EOF
+  for kv in 6.12 6.18; do
+    [ -f "target/linux/msm89xx/config-$kv" ] || continue
+    mkdir -p "target/linux/msm89xx/patches-$kv"
+    cp "$GITHUB_WORKSPACE/patches/jz07uv10-pm8941-initial-power-key.patch" \
+      "target/linux/msm89xx/patches-$kv/995-jz07uv10-pm8941-initial-power-key.patch"
+  done
+fi
 # --fuzz=0：GNU patch 的默认 fuzz 是 2，上下文漂移时它会打印
 # "Hunk #N succeeded ... (fuzz Y)" 但退出码仍是 0，set -e 拦不住 →
 # patch 可能被静默应用到别处，CI 会产出一份"注入没生效但构建成功"的固件。

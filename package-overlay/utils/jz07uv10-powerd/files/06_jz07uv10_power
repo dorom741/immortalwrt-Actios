@@ -1,0 +1,6 @@
+jz07uv10_start_power_listener() {
+	[ "$(cat /tmp/sysinfo/board_name)" = 'thwc,jz07uv10' ] || return 0
+	/usr/sbin/jz07uv10-powerd --preinit </dev/null >/dev/null 2>&1 &
+}
+
+boot_hook_add preinit_main jz07uv10_start_power_listener
