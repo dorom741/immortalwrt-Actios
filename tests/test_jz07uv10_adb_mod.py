@@ -116,6 +116,89 @@ class AdbModTests(unittest.TestCase):
         data = yaml.safe_load(self.workflow)
         self.assertIn("jobs", data)
 
+    def test_os_descriptor_bcd_version(self):
+        """Parse both FunctionFS OS descriptor headers as binary structs and
+        verify bcdVersion bytes are 00 01 (0x0100 in little-endian)."""
+        import subprocess
+        import tempfile
+
+        added = [
+            line[1:]
+            for line in self.patch.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        ]
+        source_text = "\n".join(added)
+
+        def extract_block(marker: str) -> str:
+            start = source_text.index(marker)
+            brace = source_text.index("{", start)
+            depth = 0
+            for idx in range(brace, len(source_text)):
+                if source_text[idx] == "{":
+                    depth += 1
+                elif source_text[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return source_text[brace : idx + 1]
+            raise AssertionError(f"unclosed initializer for {marker}")
+
+        os_header_init = extract_block(".os_header =")
+        os_prop_header_init = extract_block(".os_prop_header =")
+        c_code = f"""
+#include <stdint.h>
+#include <stdio.h>
+#include <linux/usb/functionfs.h>
+
+#define cpu_to_le16(x) ((__le16)(uint16_t)(x))
+#define cpu_to_le32(x) ((__le32)(uint32_t)(x))
+
+struct fake_descs {{
+    struct usb_os_desc_header os_header;
+    struct usb_ext_compat_desc os_desc;
+    struct usb_os_desc_header os_prop_header;
+    struct {{ char pad[74]; }} os_prop_values;
+}} __attribute__((packed));
+
+static const struct fake_descs descriptors = {{
+    .os_header = {os_header_init},
+    .os_prop_header = {os_prop_header_init},
+}};
+
+int main(void) {{
+    fwrite(&descriptors.os_header, 1, sizeof(descriptors.os_header), stdout);
+    fwrite(&descriptors.os_prop_header, 1, sizeof(descriptors.os_prop_header), stdout);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "probe_os_desc.c"
+            exe = Path(tmp) / "probe_os_desc"
+            src.write_text(c_code, encoding="utf-8")
+            compile_res = subprocess.run(
+                ["gcc", "-Wall", "-Wextra", "-o", str(exe), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compile_res.returncode, 0, compile_res.stderr)
+            run_res = subprocess.run([str(exe)], capture_output=True)
+            self.assertEqual(run_res.returncode, 0)
+            blob = run_res.stdout
+            self.assertEqual(len(blob), 22)  # two 11-byte packed usb_os_desc_header structs
+            # struct usb_os_desc_header: interface(1) + dwLength(4) + bcdVersion(2)
+            # + wIndex(2) + (bCount+Reserved | wCount)(2) = 11 bytes packed.
+            compat_bcd = blob[5:7]
+            prop_bcd = blob[11 + 5 : 11 + 7]
+            self.assertEqual(
+                compat_bcd,
+                b"\x00\x01",
+                f"os_header.bcdVersion bytes={compat_bcd.hex(' ')}, expected 00 01",
+            )
+            self.assertEqual(
+                prop_bcd,
+                b"\x00\x01",
+                f"os_prop_header.bcdVersion bytes={prop_bcd.hex(' ')}, expected 00 01",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,7 +89,7 @@ index a981e96..4a0784b 100644
 +        .interface = cpu_to_le32(0),
 +        .dwLength = cpu_to_le32(sizeof(descriptors.os_header) +
 +                                 sizeof(descriptors.os_desc)),
-+        .bcdVersion = cpu_to_le32(1),
++        .bcdVersion = cpu_to_le16(0x0100),
 +        .wIndex = cpu_to_le32(4),
 +        .bCount = cpu_to_le32(1),
 +        .Reserved = cpu_to_le32(0),
@@ -106,7 +106,7 @@ index a981e96..4a0784b 100644
 +        .interface = cpu_to_le32(0),
 +        .dwLength = cpu_to_le32(sizeof(descriptors.os_prop_header) +
 +                                 sizeof(descriptors.os_prop_values)),
-+        .bcdVersion = cpu_to_le32(1),
++        .bcdVersion = cpu_to_le16(0x0100),
 +        .wIndex = cpu_to_le32(5),
 +        .wCount = cpu_to_le16(1),
 +    },
