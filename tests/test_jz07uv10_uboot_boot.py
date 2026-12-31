@@ -18,6 +18,7 @@ image and from the plain OpenWrt boot image the CI already unpacks.
 """
 
 import gzip
+import hashlib
 import importlib.util
 import struct
 import subprocess
@@ -468,6 +469,21 @@ class UbootBootVerifyTests(unittest.TestCase):
         self.verify.validate_uboot_boot(good, errors, deep=True)
         self.assertEqual([], errors)
 
+    def test_release_rejects_an_old_dtb_without_power_leds(self):
+        boot = self._uboot_boot(dtb=make_fdt())
+        errors = []
+        self.verify.validate_uboot_boot(boot, errors, deep=True, require_power_leds=True)
+        self.assertTrue(any("power LED" in error for error in errors), errors)
+
+    def test_sparse_rejects_missing_final_payload(self):
+        path = self.directory / "system.img"
+        sparse = struct.pack("<I4H4I", 0xED26FF3A, 1, 0, 28, 12, 4096, 204800, 1, 0)
+        fill = struct.pack("<2H2I", 0xCAC2, 0, 204800, 16)
+        path.write_bytes(sparse + fill)
+        errors = []
+        self.verify.validate_sparse(path, errors)
+        self.assertTrue(any("truncated sparse chunk payload" in error for error in errors), errors)
+
         wrong_model = self.directory / "wrong-model.img"
         wrong_model.write_bytes(make_android_boot(
             gzip.compress(self.image), JZ_CMDLINE,
@@ -545,8 +561,11 @@ class UbootBootWorkflowTests(unittest.TestCase):
             archive = stage.parent / "OpenWrt_jz07uv10_test_刷机包.zip"
             self.verify.write_flash_zip(stage, archive)
             with zipfile.ZipFile(archive) as package:
-                self.assertEqual(self.FLASH_FILES, set(package.namelist()))
-                self.assertEqual(len(self.FLASH_FILES), len(package.namelist()))
+                self.assertEqual(self.FLASH_FILES | {"SHA256SUMS"}, set(package.namelist()))
+                self.assertEqual(len(self.FLASH_FILES) + 1, len(package.namelist()))
+                digest = hashlib.sha256(b"fixture").hexdigest()
+                self.assertEqual(f"{digest}  boot.img\n{digest}  system.img\n",
+                                 package.read("SHA256SUMS").decode())
             for unwanted in ("boot-lk2nd.img", "lk2nd.img", "openwrt-boot.img", "inner.zip"):
                 with self.subTest(unwanted=unwanted):
                     extra = stage / unwanted

@@ -15,12 +15,14 @@
 
 ## 快速刷写（fastboot，p4 为 U-Boot 时）
 
+刷写前核对包内 `SHA256SUMS`，确认 `boot.img`、`system.img` 的内容与产线一致。
 Windows 可运行 `刷入JZ07U_V10.bat`。脚本先核对唯一设备、机型、两个分区容量及设备的
 `max-download-size`，输入 `FLASH` 后才写盘。有一步失败就结束。随包 fastboot 32.0.0
 支持按报告的限制重分 sparse；使用命令行时也应查询该限制，不使用 `-S 200m`。
 如果本机的 PowerShell 策略禁止运行 `.ps1`，使用下方的 fastboot 命令即可。
 
 ```sh
+sha256sum -c SHA256SUMS
 fastboot getvar product
 fastboot getvar max-download-size
 fastboot flash boot boot.img

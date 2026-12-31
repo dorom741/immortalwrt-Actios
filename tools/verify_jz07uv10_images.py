@@ -2,6 +2,7 @@
 """Validate JZ07U_V10 images and optionally emit a 9008 rawprogram XML."""
 
 import argparse
+import hashlib
 import struct
 import sys
 import tempfile
@@ -223,7 +224,7 @@ def validate_boot_dtb(data, fields, errors):
     validate_fdt_payload(dtb, errors, "OS boot appended")
 
 
-def validate_fdt_payload(dtb, errors, label):
+def validate_fdt_payload(dtb, errors, label, require_power_leds=False):
     if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
         errors.append(f"{label}: payload is not an FDT (flattened device tree)")
         return
@@ -283,9 +284,24 @@ def validate_fdt_payload(dtb, errors, label):
     for name in ("non-removable", "vmmc-supply", "vqmmc-supply"):
         if (mmc_path, name) not in properties:
             errors.append(f"{label} DTB: {mmc_path} missing {name}")
+    if require_power_leds:
+        tlmm = properties.get(("/soc@0/pinctrl@1000000", "phandle"))
+        leds = {path for path, _ in properties if path.startswith("/leds/")}
+        if (text("/leds", "compatible") != "gpio-leds" or
+                leds != {"/leds/led-r", "/leds/led-g"} or not tlmm or len(tlmm) != 4):
+            errors.append(f"{label} DTB: expected exactly two TLMM power LEDs")
+            return
+        for node, pin, color in (("led-r", 114, 1), ("led-g", 115, 2)):
+            path = f"/leds/{node}"
+            if (properties.get((path, "gpios")) != tlmm + struct.pack(">II", pin, 0) or
+                    properties.get((path, "color")) != struct.pack(">I", color) or
+                    text(path, "function") != "power"):
+                errors.append(f"{label} DTB: {path} is not the expected power LED on GPIO {pin}")
+        if text("/leds/led-g", "linux,default-trigger") != "timer":
+            errors.append(f"{label} DTB: green power LED is missing the timer trigger")
 
 
-def validate_uboot_boot(path, errors, deep=False):
+def validate_uboot_boot(path, errors, deep=False, require_power_leds=False):
     """Validate a standalone U-Boot-chain boot image.
 
     The layout U-Boot boots is the one the rescue image proved on hardware:
@@ -350,8 +366,8 @@ def validate_uboot_boot(path, errors, deep=False):
     if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
         errors.append(f"{path}: second stage does not carry an FDT")
         return
-    if deep:
-        validate_fdt_payload(dtb, errors, str(path))
+    if deep or require_power_leds:
+        validate_fdt_payload(dtb, errors, str(path), require_power_leds)
 
 
 def validate_lk2nd(path, errors):
@@ -451,6 +467,7 @@ def validate_ext4_superblock(path, errors):
 
 
 def validate_sparse(path, errors, deep=False):
+    length = path.stat().st_size
     with path.open("rb") as stream:
         header = stream.read(28)
         if len(header) != 28:
@@ -485,6 +502,9 @@ def validate_sparse(path, errors, deep=False):
             if total_size != 12 + payload:
                 errors.append(f"{path}: invalid sparse chunk size at index {index}")
                 return
+            if stream.tell() + payload > length:
+                errors.append(f"{path}: truncated sparse chunk payload at index {index}")
+                return
             total_blocks += chunk_blocks
             if total_blocks > blocks:
                 errors.append(f"{path}: sparse chunks exceed declared block count")
@@ -493,6 +513,7 @@ def validate_sparse(path, errors, deep=False):
         if total_blocks != blocks:
             errors.append(f"{path}: sparse block count mismatch")
             return
+        # OpenWrt appends fwtool metadata after the declared sparse chunks.
     expanded = blocks * block_size
     if expanded != ROOTFS_MIB * MIB:
         errors.append(
@@ -629,6 +650,11 @@ def write_flash_zip(stage, output):
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
             for name in sorted(entries):
                 archive.write(entries[name], name)
+            sums = []
+            for name in ("boot.img", "system.img"):
+                with entries[name].open("rb") as image:
+                    sums.append(f"{hashlib.file_digest(image, 'sha256').hexdigest()}  {name}\n")
+            archive.writestr("SHA256SUMS", "".join(sums))
         temporary.replace(output)
     finally:
         temporary.unlink(missing_ok=True)
@@ -709,15 +735,18 @@ def main():
         parser.error("the following arguments are required: " + ", ".join(missing))
     if args.lk2nd_combined and not (args.lk2nd and args.qhypstub):
         parser.error("--lk2nd-combined requires --lk2nd and --qhypstub")
-    if args.flash_zip and (not args.rawprogram_out or
-                          args.rawprogram_out.parent != args.boot.parent or
-                          args.system.parent != args.boot.parent):
-        parser.error("--flash-zip requires images and --rawprogram-out in the same directory")
+    if args.flash_zip:
+        if not args.deep_validation or not args.kernel_config:
+            parser.error("--flash-zip requires --deep-validation and --kernel-config")
+        if (not args.rawprogram_out or args.rawprogram_out.parent != args.boot.parent or
+                args.system.parent != args.boot.parent):
+            parser.error("--flash-zip requires images and --rawprogram-out in the same directory")
     if args.deep_validation and args.gpt is None:
         errors.append("--deep-validation requires --gpt")
     if args.gpt is not None:
         validate_gpt(args.gpt, errors)
-    validate_uboot_boot(args.boot, errors, deep=args.deep_validation)
+    validate_uboot_boot(args.boot, errors, deep=args.deep_validation,
+                        require_power_leds=bool(args.flash_zip))
     validate_sparse(args.system, errors, deep=args.deep_validation)
     validate_manifest(args.manifest, errors)
     if args.kernel_config:
