@@ -34,9 +34,11 @@ sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/M
 # 救援 rootfs 只依赖 OpenWrt 核心包；不引入任何 feed 或自定义 feed 包，
 # 避免 feed 的默认包/伪包选项（如 LuCI TLS provider）重新选中无关依赖。
 if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
-  # 添加 Liquid LuCI 主题；固定版本并与 Argon 共存
-  git clone --depth=1 --branch luci-theme-liquid-v1.0-r22 https://github.com/zzsj0928/luci-theme-liquid.git package/luci-theme-liquid
-  patch -d package/luci-theme-liquid -p1 < "$GITHUB_WORKSPACE/patches/luci-theme-liquid-preserve-selection.patch"
+  # 其他机型保留 Liquid LuCI 主题；JZ07U_V10 完整系统只用 Argon。
+  if [ "${PROFILE:-}" != "jz07uv10" ]; then
+    git clone --depth=1 --branch luci-theme-liquid-v1.0-r22 https://github.com/zzsj0928/luci-theme-liquid.git package/luci-theme-liquid
+    patch -d package/luci-theme-liquid -p1 < "$GITHUB_WORKSPACE/patches/luci-theme-liquid-preserve-selection.patch"
+  fi
 
   # 兼容旧核心源码：libffi 已从 packages feed 迁入核心仓库；无原生定义时补齐
   # 来源：openwrt/openwrt 9b835ec6264f3364a22a9c67909f16bf5e5328d1
@@ -72,26 +74,173 @@ if [ "${JZ07UV10_RESCUE:-0}" != "1" ]; then
     exit 1
   fi
 
-  # 管理 IP 改到 192.168.41.0/24：PC 接 USB 时通常自己的网络就在
-  # 192.168.1.x，同网段会打架。config_generate 是上游生成 br-lan 地址的
-  # 地方，改它比在板上跑脚本可靠：镜像里就是最终值。
-  sed -i 's/192\.168\.1\.1/192.168.41.1/g' package/base-files/files/bin/config_generate
-  grep -q '192.168.41.1' package/base-files/files/bin/config_generate || {
-    echo "错误：管理 IP sed 未生效（config_generate）" >&2
-    exit 1
+  # 校验外部传入的自定义管理 IP（严格 IPv4），避免污染 config_generate 或命令注入。
+  validate_ipv4() {
+    python3 - "$1" <<'PY'
+import ipaddress, sys
+ip = sys.argv[1]
+addr = ipaddress.IPv4Address(ip)
+assert str(addr) == ip
+PY
   }
 
-  # DHCP 不下发默认网关与 DNS：PC 接上 USB 后保留自己的网关和 DNS，
-  # 路由表零变化。空值即"不下发该选项"。这是静态配置，同样写进
-  # 镜像，不在板上跑脚本。
-  DHCP_CONF=package/network/services/dnsmasq/files/dhcp.conf
-  if ! grep -q "option dhcp_option '3'" "$DHCP_CONF"; then
-    sed -i "s|^\(config dhcp lan\)|\1\n\toption dhcp_option '3'\n\toption dhcp_option '6'|" "$DHCP_CONF"
+  if [ -n "${CUSTOM_IP:-}" ]; then
+    validate_ipv4 "$CUSTOM_IP" || {
+      echo "错误：无效的自定义管理 IP：$CUSTOM_IP" >&2
+      exit 1
+    }
   fi
-  grep -q "option dhcp_option '3'" "$DHCP_CONF" || {
-    echo "错误：DHCP 选项 sed 未生效（$DHCP_CONF）" >&2
-    exit 1
-  }
+
+  if [ "${PROFILE:-}" = "jz07uv10" ]; then
+    # 阻止 openstick-tweaks 硬依赖 +rootfs-resizer 拉回 00_rootfs_resizer（会无条件 reboot）。
+    TWEAKS_MK="package/feeds/openstick/openstick-tweaks/Makefile"
+    if [ ! -f "$TWEAKS_MK" ]; then
+      TWEAKS_MK="feeds/openstick/utils/openstick-tweaks/Makefile"
+    fi
+    [ -f "$TWEAKS_MK" ] || {
+      echo "错误：找不到 openstick-tweaks/Makefile" >&2
+      exit 1
+    }
+    python3 - "$TWEAKS_MK" <<'PY'
+import re, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+new_text, count = re.subn(r"(?<!\S)\+rootfs-resizer(?!\S)", "", text)
+new_text = re.sub(r"[ \t]{2,}", " ", new_text)
+new_text = re.sub(r"[ \t]+$", "", new_text, flags=re.M)
+if count != 1 or "+rootfs-resizer" in new_text:
+    raise SystemExit(f"错误：{path} 中 +rootfs-resizer 匹配次数异常：{count}")
+path.write_text(new_text, encoding="utf-8")
+PY
+
+    # 管理 IP 默认 192.168.41.1；显式 __ip__ 经 CUSTOM_IP 汇聚到同一次改写。
+    EFFECTIVE_IP="${CUSTOM_IP:-192.168.41.1}"
+    sed -i "s/192\.168\.1\.1/${EFFECTIVE_IP}/g" package/base-files/files/bin/config_generate
+    grep -Fq "$EFFECTIVE_IP" package/base-files/files/bin/config_generate || {
+      echo "错误：管理 IP 改写未生效（config_generate -> $EFFECTIVE_IP）" >&2
+      exit 1
+    }
+    if grep -Fq '192.168.1.1' package/base-files/files/bin/config_generate; then
+      echo "错误：config_generate 仍残留 192.168.1.1" >&2
+      exit 1
+    fi
+
+    # DHCP 不下发默认网关与 DNS：仅改写 config dhcp lan 段，使用两条 list dhcp_option。
+    DHCP_CONF=package/network/services/dnsmasq/files/dhcp.conf
+    [ -f "$DHCP_CONF" ] || {
+      echo "错误：找不到 $DHCP_CONF" >&2
+      exit 1
+    }
+    python3 - "$DHCP_CONF" <<'PY'
+import re, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+pattern = re.compile(r"(^config dhcp lan\n(?:(?!^config ).*\n?)*)", re.M)
+match = pattern.search(text)
+if not match:
+    raise SystemExit("错误：未找到 config dhcp lan 段")
+block = match.group(1)
+lines = [
+    line for line in block.splitlines(keepends=True)
+    if not re.match(r"^\s*(option|list)\s+dhcp_option\s+['\"]?[36]['\"]?\s*$", line)
+    and not re.match(r"^\s*option\s+dhcp_option\s+", line)
+]
+header = lines[0]
+body = "".join(lines[1:])
+if body and not body.endswith("\n"):
+    body += "\n"
+new_block = header + "\tlist dhcp_option '3'\n\tlist dhcp_option '6'\n" + body
+updated = text[:match.start()] + new_block + text[match.end():]
+path.write_text(updated, encoding="utf-8")
+
+# 回读验证 LAN 段恰好两条 list dhcp_option 且无旧标量。
+check = pattern.search(path.read_text(encoding="utf-8"))
+assert check is not None
+lan = check.group(1)
+lists = re.findall(r"^\s*list dhcp_option '[^']+'$", lan, re.M)
+assert lists == ["\tlist dhcp_option '3'", "\tlist dhcp_option '6'"], lists
+assert not re.search(r"^\s*option dhcp_option\b", lan, re.M), lan
+PY
+
+    # 完整 JZ07 系统移除 Liquid 默认脚本，注入 Argon 一次性默认（保留仍有效的用户选择），
+    # 并将使用指南从 /index.html 迁至 /guide.html，由 luci-base 提供 /。
+    rm -f files/etc/uci-defaults/40_luci-theme-liquid-default
+    mkdir -p files/etc/uci-defaults
+    cat > files/etc/uci-defaults/40_luci-theme-argon-default <<'EOF'
+#!/bin/sh
+
+[ -d /www/luci-static/argon ] || exit 0
+
+uci set luci.themes.Argon=/luci-static/argon
+if [ ! -d /www/luci-static/liquid ]; then
+	uci -q delete luci.themes.Liquid || true
+fi
+
+current_theme=$(uci -q get luci.main.mediaurlbase)
+case "$current_theme" in
+	""|/luci-static/bootstrap|/luci-static/liquid)
+		uci set luci.main.mediaurlbase=/luci-static/argon
+		;;
+	*)
+		if [ ! -d "/www${current_theme}" ]; then
+			uci set luci.main.mediaurlbase=/luci-static/argon
+		fi
+		;;
+esac
+
+uci commit luci
+exit 0
+EOF
+    chmod 0755 files/etc/uci-defaults/40_luci-theme-argon-default
+
+    if [ -f files/www/index.html ]; then
+      mv files/www/index.html files/www/guide.html
+    fi
+    [ -f files/www/guide.html ] && [ ! -e files/www/index.html ] || {
+      echo "错误：JZ07U_V10 指南未迁移至 files/www/guide.html" >&2
+      exit 1
+    }
+
+    # root 默认登录 shell 改为 /bin/bash；仅改写 root 账户，/bin/sh 仍保持 BusyBox ash。
+    PASSWD_FILE="package/base-files/files/etc/passwd"
+    [ -f "$PASSWD_FILE" ] || {
+      echo "错误：找不到 $PASSWD_FILE" >&2
+      exit 1
+    }
+    python3 - "$PASSWD_FILE" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+changed = 0
+out = []
+for line in lines:
+    if line.startswith("root:"):
+        ending = "\n" if line.endswith("\n") else ""
+        fields = line.rstrip("\r\n").split(":")
+        if len(fields) != 7 or fields[6] != "/bin/ash":
+            raise SystemExit(f"错误：意外的 root passwd 行：{line!r}")
+        fields[6] = "/bin/bash"
+        out.append(":".join(fields) + ending)
+        changed += 1
+    else:
+        out.append(line)
+if changed != 1:
+    raise SystemExit(f"错误：预期仅改写 1 行 root passwd，实际 {changed}")
+path.write_text("".join(out), encoding="utf-8")
+PY
+  elif [ -n "${CUSTOM_IP:-}" ]; then
+    sed -i "s/192\.168\.1\.1/${CUSTOM_IP}/g" package/base-files/files/bin/config_generate
+    grep -Fq "$CUSTOM_IP" package/base-files/files/bin/config_generate || {
+      echo "错误：管理 IP 改写未生效（config_generate -> $CUSTOM_IP）" >&2
+      exit 1
+    }
+  fi
 fi
 
 # 添加 JZ07U_V10 设备支持（DTS + device profile）

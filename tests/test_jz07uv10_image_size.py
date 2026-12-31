@@ -96,6 +96,119 @@ class ImageSizeTests(unittest.TestCase):
         self.assertIsNotNone(match, "SYSTEM_SECTORS is not defined in the verify tool")
         self.assertEqual(int(match.group(1)), PARTITION_MIB * 2048)
 
+    def test_resizer_absent_after_defconfig(self):
+        # openstick-tweaks hard-depends on +rootfs-resizer, which makes
+        # `make defconfig` silently re-enable rootfs-resizer=y even when
+        # the profile marks it not set. Verify both the profile state,
+        # the diy-part2 dependency removal, and the post-defconfig guard.
+        self.assertIn("CONFIG_PACKAGE_openstick-tweaks=y", self.config)
+        self.assertNotRegex(
+            self.config, r"^CONFIG_PACKAGE_rootfs-resizer=[ym]$"
+        )
+        diy = (PROJECT_ROOT / "diy-part2.sh").read_text(encoding="utf-8")
+        self.assertIn("openstick-tweaks/Makefile", diy)
+        self.assertIn("+rootfs-resizer", diy)
+
+        # Workflow must assert openstick-tweaks=y and absence of
+        # rootfs-resizer right after make defconfig, and again against
+        # the final manifest / rootfs.
+        self.assertRegex(
+            self.workflow,
+            r"rootfs-resizer.*defconfig|Config defconfig[\s\S]*?rootfs-resizer",
+        )
+        self.assertIn("00_rootfs_resizer", self.workflow)
+
+        # Execute the real diy-part2.sh against a seeded openstick-tweaks
+        # Makefile when the upstream checkout is available locally.
+        upstream_mk = (
+            PROJECT_ROOT.parents[2]
+            / "immortalwrt/feeds/openstick/utils/openstick-tweaks/Makefile"
+        )
+        if not upstream_mk.exists():
+            return
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mk_dir = root / "package/feeds/openstick/openstick-tweaks"
+            mk_dir.mkdir(parents=True)
+            (mk_dir / "Makefile").write_text(
+                upstream_mk.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (root / "package/feeds/openstick/android-tools").mkdir(parents=True)
+            (root / "package/base-files/files/bin").mkdir(parents=True)
+            (root / "package/base-files/files/bin/config_generate").write_text(
+                "lan) ipad=${ipaddr:-\"192.168.1.1\"} ;;\n", encoding="utf-8"
+            )
+            (root / "package/base-files/files/etc").mkdir(parents=True)
+            (root / "package/base-files/files/etc/passwd").write_text(
+                "root:x:0:0:root:/root:/bin/ash\n"
+                "nobody:*:65534:65534:nobody:/var:/bin/false\n",
+                encoding="utf-8",
+            )
+            (root / "package/network/services/dnsmasq/files").mkdir(parents=True)
+            (root / "package/network/services/dnsmasq/files/dhcp.conf").write_text(
+                "config dhcp lan\n\toption interface\tlan\n", encoding="utf-8"
+            )
+            (root / "target/linux/msm89xx/dts").mkdir(parents=True)
+            (root / "target/linux/msm89xx/image").mkdir(parents=True)
+            (root / "files/etc/uci-defaults").mkdir(parents=True)
+            (root / "files/etc/uci-defaults/40_luci-theme-liquid-default").write_text(
+                "#!/bin/sh\n", encoding="utf-8"
+            )
+            (root / "files/www").mkdir(parents=True)
+            (root / "files/www/index.html").write_text("guide", encoding="utf-8")
+            (root / "files/www/content.json").write_text("{}", encoding="utf-8")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "patch").write_text(
+                "#!/bin/sh\nexit 0\n", encoding="utf-8"
+            )
+            (fake_bin / "patch").chmod(0o755)
+            # Only test up to the openstick-tweaks dependency step by letting
+            # later patch assertions see dummy markers.
+            (root / "target/linux/msm89xx/image/msm8916.mk").write_text(
+                "openstick-jz07uv10\n", encoding="utf-8"
+            )
+            (root / "target/linux/msm89xx/dts/msm8916-ufi-mf32.dts").write_text(
+                "", encoding="utf-8"
+            )
+            (root / "target/linux/msm89xx/dts/msm8916-ufi-mf601.dts").write_text(
+                'qcom,fast-charge-safe-voltage\ninterrupt-names = "usb_vbus";\n',
+                encoding="utf-8",
+            )
+            (root / "target/linux/msm89xx/dts/msm8916.dtsi").write_text(
+                "GCC_SDCC2_BCR\n", encoding="utf-8"
+            )
+            (root / "target/linux/msm89xx/config-6.12").write_text(
+                "CONFIG_USB_CONFIGFS=y\n"
+                "CONFIG_USB_CONFIGFS_RNDIS=y\n"
+                "CONFIG_BATTERY_PM8916_BMS_VM=y\n"
+                "CONFIG_CHARGER_PM8916_LBC=y\n",
+                encoding="utf-8",
+            )
+            env = {
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "GITHUB_WORKSPACE": str(PROJECT_ROOT),
+                "PROFILE": "jz07uv10",
+                "JZ07UV10_RESCUE": "0",
+            }
+            res = subprocess.run(
+                ["bash", str(PROJECT_ROOT / "diy-part2.sh")],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            patched_mk = (mk_dir / "Makefile").read_text(encoding="utf-8")
+            self.assertNotIn("+rootfs-resizer", patched_mk)
+            self.assertIn("+gc", patched_mk)
+            self.assertIn("+android-tools-adbd", patched_mk)
+            self.assertIn("+qmi-modem-410-init", patched_mk)
+            self.assertIn("+PACKAGE_luci:luci-proto-modemmanager", patched_mk)
+
 
 if __name__ == "__main__":
     unittest.main()

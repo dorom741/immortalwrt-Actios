@@ -176,7 +176,9 @@ jobs:
 
 
     - name:  files
-      run: cp -r files openwrt/files
+      run: |
+        rm -rf openwrt/files
+        cp -r files openwrt/files
 
     - name: Load custom feeds
       if: ${{ github.event.inputs.profile != 'jz07uv10-rescue' }}
@@ -201,9 +203,48 @@ jobs:
       if: ${{ github.event.inputs.profile != 'jz07uv10-rescue' }}
       run: cd openwrt && ./scripts/feeds install -a -f
 
-    - name: Load custom configuration
+    - name: Resolve build defaults
+      env:
+        PROFILE: ${{ github.event.inputs.profile }}
+        EXTRA_PACKAGES: ${{ inputs.extra_packages }}
       run: |
-        [ -e files ] && mv files openwrt/files
+        python3 - <<'PY'
+        import ipaddress, os, re
+
+        profile = os.environ.get("PROFILE", "")
+        raw = os.environ.get("EXTRA_PACKAGES", "")
+        tokens = [tok for tok in re.split(r"[\s,]+", raw) if tok]
+        custom_ip = ""
+        custom_hostname = ""
+        for tok in tokens:
+            if tok.startswith("__ip__"):
+                val = tok[len("__ip__"):]
+                addr = ipaddress.IPv4Address(val)
+                if str(addr) != val:
+                    raise SystemExit(f"Invalid __ip__ value: {val}")
+                custom_ip = val
+            elif tok.startswith("__hostname__"):
+                val = tok[len("__hostname__"):]
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", val):
+                    raise SystemExit(f"Invalid __hostname__ value: {val}")
+                custom_hostname = val
+
+        default_ip = "192.168.41.1" if profile == "jz07uv10" else "192.168.1.1"
+        effective_ip = custom_ip or default_ip
+        effective_hostname = custom_hostname or "ImmortalWrt"
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+            env_file.write(f"CUSTOM_IP={custom_ip}\n")
+            env_file.write(f"CUSTOM_HOSTNAME={custom_hostname}\n")
+            env_file.write(f"EFFECTIVE_IP={effective_ip}\n")
+            env_file.write(f"EFFECTIVE_HOSTNAME={effective_hostname}\n")
+        print(f"EFFECTIVE_IP={effective_ip} EFFECTIVE_HOSTNAME={effective_hostname}")
+        PY
+
+    - name: Load custom configuration
+      env:
+        PROFILE: ${{ github.event.inputs.profile }}
+        CUSTOM_IP: ${{ env.CUSTOM_IP }}
+      run: |
         [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
         chmod +x $DIY_P2_SH
         cd openwrt
@@ -211,33 +252,38 @@ jobs:
 
     - name: Install extra packages
       if: ${{ inputs.extra_packages != '' }}
+      env:
+        EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+        CUSTOM_HOSTNAME: ${{ env.CUSTOM_HOSTNAME }}
       run: |
         cd openwrt
         echo "=========================================="
         echo "User requested extra packages:"
-        echo "${{ inputs.extra_packages }}"
+        printf '%s\n' "$EXTRA_PACKAGES"
         echo "=========================================="
 
-        # 提取系统设置参数（__ip__ 和 __hostname__ 前缀）
-        RAW='${{ inputs.extra_packages }}'
-        CUSTOM_IP=$(echo "$RAW" | grep -oP '(?<=__ip__)[^,\s]+' || true)
-        CUSTOM_HOSTNAME=$(echo "$RAW" | grep -oP '(?<=__hostname__)[^,\s]+' || true)
-
-        # 应用自定义 IP
-        if [ -n "$CUSTOM_IP" ]; then
-          echo "🌐 设置管理 IP: $CUSTOM_IP"
-          sed -i "s/192\.168\.1\.1/$CUSTOM_IP/g" package/base-files/files/bin/config_generate
-        fi
-
-        # 应用自定义主机名
+        # 应用已校验的自定义主机名（管理 IP 已在 diy-part2.sh 汇聚改写）
         if [ -n "$CUSTOM_HOSTNAME" ]; then
           echo "🏷️ 设置主机名: $CUSTOM_HOSTNAME"
-          sed -i "s/set system\.@system\[0\]\.hostname='ImmortalWrt'/set system.@system[0].hostname='$CUSTOM_HOSTNAME'/" package/base-files/files/bin/config_generate || true
-          sed -i "s/option hostname 'ImmortalWrt'/option hostname '$CUSTOM_HOSTNAME'/" package/base-files/files/etc/config/system 2>/dev/null || true
+          python3 - "$CUSTOM_HOSTNAME" <<'PY'
+        import sys
+        from pathlib import Path
+        hostname = sys.argv[1]
+        for target, old, new in (
+            (Path("package/base-files/files/bin/config_generate"),
+             "set system.@system[0].hostname='ImmortalWrt'",
+             f"set system.@system[0].hostname='{hostname}'"),
+            (Path("package/base-files/files/etc/config/system"),
+             "option hostname 'ImmortalWrt'",
+             f"option hostname '{hostname}'"),
+        ):
+            if target.exists():
+                target.write_text(target.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        PY
         fi
 
         # 过滤掉特殊前缀，只处理真正的包名
-        PACKAGES=$(echo "$RAW" | sed 's/,/ /g' | tr ' ' '\n' | grep -v '^__ip__' | grep -v '^__hostname__' | tr '\n' ' ')
+        PACKAGES=$(printf '%s\n' "$EXTRA_PACKAGES" | sed 's/,/ /g' | tr ' ' '\n' | grep -v '^__ip__' | grep -v '^__hostname__' | tr '\n' ' ')
 
         # 检测是否选了 turboacc，如果选了则先执行安装脚本
         if echo "$PACKAGES" | grep -qw "luci-app-turboacc"; then
@@ -282,14 +328,28 @@ jobs:
           fi
         fi
         make defconfig
+        if [ "$PROFILE" = "jz07uv10" ]; then
+          grep -Fqx 'CONFIG_PACKAGE_openstick-tweaks=y' .config || {
+            echo "::error::CONFIG_PACKAGE_openstick-tweaks=y missing after make defconfig"
+            exit 1
+          }
+          if grep -Eq '^CONFIG_PACKAGE_rootfs-resizer=[ym]$' .config; then
+            echo "::error::rootfs-resizer was re-enabled by make defconfig"
+            exit 1
+          fi
+        fi
         if [ "$PROFILE" = "jz07uv10-rescue" ]; then
-          # 第一次 defconfig 展开核心包默认项；裁剪后再跑一次，
-          # 让 Kconfig 只恢复救援白名单的传递依赖。
+          # 救援包集必须只来自 OpenWrt 核心；feed 的默认包和伪包选项会
+          # 通过 Kconfig select 重新引入无关依赖。
           python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
             prune --config .config
           make defconfig
           python3 "$GITHUB_WORKSPACE/tools/configure_jz07uv10_rescue.py" \
             validate --config .config
+          grep -Eq '^root:.*:/bin/ash$' package/base-files/files/etc/passwd || {
+            echo "::error::rescue root login shell must stay /bin/ash"
+            exit 1
+          }
         fi
        
     - name: Download package
@@ -563,7 +623,32 @@ jobs:
         CONFIG_TARGET_ROOTFS_PARTSIZE=800
         CONFIG_TARGET_ROOTFS_EXT4FS=y
         CONFIG_TARGET_IMAGES_GZIP=y
+        CONFIG_PACKAGE_openstick-tweaks=y
+        CONFIG_PACKAGE_bash=y
+        CONFIG_PACKAGE_luci-theme-argon=y
         EOF
+        if grep -Eq '^CONFIG_PACKAGE_rootfs-resizer=[ym]$' "$OPENWRT_ROOT/.config"; then
+          die ".config 仍包含 rootfs-resizer"
+        fi
+        if grep -Eq '^CONFIG_PACKAGE_luci-theme-liquid=[ym]$' "$OPENWRT_ROOT/.config"; then
+          die ".config 仍包含 luci-theme-liquid"
+        fi
+
+        ROOTFS_DIR="$(find "$OPENWRT_ROOT/build_dir" -maxdepth 2 -type d -name 'root-msm89xx' -print -quit)"
+        [[ -d "$ROOTFS_DIR" ]] || die "未找到构建期 rootfs 目录"
+        [[ ! -e "$ROOTFS_DIR/etc/uci-defaults/00_rootfs_resizer" ]] ||
+          die "rootfs 仍包含 /etc/uci-defaults/00_rootfs_resizer"
+        [[ ! -e "$ROOTFS_DIR/etc/uci-defaults/40_luci-theme-liquid-default" ]] ||
+          die "rootfs 仍包含 Liquid 默认脚本"
+        [[ -f "$ROOTFS_DIR/www/guide.html" && ! -e "$ROOTFS_DIR/www/index.html" ]] ||
+          die "rootfs 指南入口不是 /guide.html 或 /index.html 仍存在"
+        [[ -x "$ROOTFS_DIR/bin/bash" ]] || die "rootfs 缺少可执行 /bin/bash"
+        grep -Fqx '/bin/bash' "$ROOTFS_DIR/etc/shells" ||
+          die "rootfs /etc/shells 缺少 /bin/bash"
+        grep -Eq '^root:.*:/bin/bash$' "$ROOTFS_DIR/etc/passwd" ||
+          die "rootfs root 默认登录 shell 不是 /bin/bash"
+        [[ "$(readlink "$ROOTFS_DIR/bin/sh")" == *busybox ]] ||
+          die "rootfs /bin/sh 不再指向 BusyBox"
 
         shopt -s nullglob
         BOOT_GZ_CANDIDATES=(*-openstick-jz07uv10-ext4-boot.img.gz)
@@ -742,16 +827,14 @@ jobs:
     - name: Generate release tag
       id: tag
       if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+      env:
+        PROFILE: ${{ github.event.inputs.profile }}
+        EXTRA_PACKAGES: ${{ inputs.extra_packages }}
       run: |
-        PROFILE=${{ github.event.inputs.profile }}
-        # 提取用户设置的 IP 和主机名
-        RAW='${{ inputs.extra_packages }}'
-        CUSTOM_IP=$(echo "$RAW" | grep -oP '(?<=__ip__)[^,\s]+' || true)
-        CUSTOM_HOSTNAME=$(echo "$RAW" | grep -oP '(?<=__hostname__)[^,\s]+' || true)
-        DISPLAY_IP=${CUSTOM_IP:-192.168.1.1}
-        DISPLAY_HOSTNAME=${CUSTOM_HOSTNAME:-ImmortalWrt}
+        DISPLAY_IP="${EFFECTIVE_IP:-192.168.1.1}"
+        DISPLAY_HOSTNAME="${EFFECTIVE_HOSTNAME:-ImmortalWrt}"
         # 过滤掉特殊前缀，只显示真正的包名
-        EXTRA=$(echo "$RAW" | sed 's/,/ /g' | tr ' ' '\n' | grep -v '^__ip__' | grep -v '^__hostname__' | sed '/^$/d')
+        EXTRA=$(printf '%s\n' "$EXTRA_PACKAGES" | sed 's/,/ /g' | tr ' ' '\n' | grep -v '^__ip__' | grep -v '^__hostname__' | sed '/^$/d')
 
         echo "release_tag=$(date +"%Y.%m.%d-%H%M")-${PROFILE}" >> $GITHUB_OUTPUT
         touch release.txt

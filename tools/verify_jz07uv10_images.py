@@ -29,6 +29,7 @@ EXPECTED_ROOT = "root=/dev/mmcblk0p23"
 REQUIRED_PACKAGES = {
     "adb",
     "android-tools-adbd",
+    "bash",
     "gc",
     "ip6tables-extra",
     "ip6tables-nft",
@@ -135,7 +136,7 @@ REQUIRED_PACKAGES = {
     "kmod-usb-net-rndis",
     "kmod-wireguard",
     "libusbgx",
-    "luci-theme-liquid",
+    "luci-theme-argon",
     "modemmanager",
     "nftables-json",
     "openstick-tweaks",
@@ -485,6 +486,12 @@ def validate_sparse(path, errors, deep=False):
         validate_ext4_superblock(path, errors)
 
 
+FORBIDDEN_PACKAGES = {
+    "luci-theme-liquid",
+    "rootfs-resizer",
+}
+
+
 def validate_manifest(path, errors):
     packages = {
         line.split(" - ", 1)[0]
@@ -493,6 +500,8 @@ def validate_manifest(path, errors):
     }
     for name in sorted(REQUIRED_PACKAGES - packages):
         errors.append(f"{path}: required package missing: {name}")
+    for name in sorted(FORBIDDEN_PACKAGES & packages):
+        errors.append(f"{path}: forbidden package present: {name}")
 
 
 def validate_kernel_config(path, errors):
