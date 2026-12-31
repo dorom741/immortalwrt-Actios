@@ -626,6 +626,17 @@ jobs:
         CONFIG_PACKAGE_openstick-tweaks=y
         CONFIG_PACKAGE_bash=y
         CONFIG_PACKAGE_luci-theme-argon=y
+        CONFIG_PACKAGE_kmod-wcn36xx=y
+        CONFIG_PACKAGE_kmod-qcom-rproc-wcnss=y
+        CONFIG_PACKAGE_kmod-cfg80211=y
+        CONFIG_PACKAGE_kmod-mac80211=y
+        CONFIG_PACKAGE_wpad-basic-openssl=y
+        CONFIG_PACKAGE_iw=y
+        CONFIG_PACKAGE_modemmanager=y
+        CONFIG_PACKAGE_luci-proto-modemmanager=y
+        CONFIG_PACKAGE_rmtfs=y
+        CONFIG_PACKAGE_qcom-msm8916-openstick-jz07uv10-wcnss-firmware=y
+        CONFIG_PACKAGE_qcom-msm8916-wcnss-openstick-jz07uv10-nv=y
         EOF
         if grep -Eq '^CONFIG_PACKAGE_rootfs-resizer=[ym]$' "$OPENWRT_ROOT/.config"; then
           die ".config 仍包含 rootfs-resizer"
@@ -649,6 +660,22 @@ jobs:
           die "rootfs root 默认登录 shell 不是 /bin/bash"
         [[ "$(readlink "$ROOTFS_DIR/bin/sh")" == *busybox ]] ||
           die "rootfs /bin/sh 不再指向 BusyBox"
+        grep -q '^qmi-modem-410-init - ' "$TARGET_DIR"/*openstick-jz07uv10.manifest ||
+          die "manifest 缺少 qmi-modem-410-init"
+        for ko in wcn36xx.ko cfg80211.ko mac80211.ko; do
+          [[ -n "$(find "$ROOTFS_DIR/lib/modules" -name "$ko" -print -quit)" ]] ||
+            die "rootfs 缺少内核模块: $ko"
+        done
+        [[ -n "$(find "$ROOTFS_DIR/lib/modules" -name '*wcnss*.ko' -print -quit)" ]] ||
+          die "rootfs 缺少 WCNSS remoteproc 内核模块"
+        [[ -x "$ROOTFS_DIR/usr/sbin/wpad" ]] || die "rootfs 缺少 /usr/sbin/wpad"
+        [[ -x "$ROOTFS_DIR/usr/sbin/iw" ]] || die "rootfs 缺少 /usr/sbin/iw"
+        [[ -s "$ROOTFS_DIR/lib/firmware/wcnss.mdt" ]] ||
+          die "rootfs 缺少 /lib/firmware/wcnss.mdt"
+        [[ -s "$ROOTFS_DIR/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin" ]] ||
+          die "rootfs 缺少 /lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin"
+        grep -Fq 'JZ07U_V10' "$ROOTFS_DIR/lib/wifi/mac80211.uc" ||
+          die "rootfs mac80211.uc 缺少 JZ07U_V10 默认热点逻辑"
 
         shopt -s nullglob
         BOOT_GZ_CANDIDATES=(*-openstick-jz07uv10-ext4-boot.img.gz)

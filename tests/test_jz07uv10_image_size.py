@@ -171,6 +171,12 @@ class ImageSizeTests(unittest.TestCase):
             (root / "target/linux/msm89xx/image/msm8916.mk").write_text(
                 "openstick-jz07uv10\n", encoding="utf-8"
             )
+            (root / "package/network/config/wifi-scripts/files/lib/wifi").mkdir(
+                parents=True
+            )
+            (
+                root / "package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc"
+            ).write_text("JZ07U_V10\n", encoding="utf-8")
             (root / "target/linux/msm89xx/dts/msm8916-ufi-mf32.dts").write_text(
                 "", encoding="utf-8"
             )

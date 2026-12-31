@@ -234,6 +234,14 @@ if changed != 1:
     raise SystemExit(f"错误：预期仅改写 1 行 root passwd，实际 {changed}")
 path.write_text("".join(out), encoding="utf-8")
 PY
+
+    # JZ07U_V10 完整系统默认无线：仅对板载 wcn36xx 首次探测生成带随机密钥的 2.4GHz WPA2 AP，
+    # 不影响外接 PHY、其他机型和已有无线配置。
+    patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/patches/msm89xx-jz07uv10-wifi-defaults.patch"
+    grep -Fq 'JZ07U_V10' package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc || {
+      echo "错误：JZ07U_V10 无线默认热点 patch 未生效" >&2
+      exit 1
+    }
   elif [ -n "${CUSTOM_IP:-}" ]; then
     sed -i "s/192\.168\.1\.1/${CUSTOM_IP}/g" package/base-files/files/bin/config_generate
     grep -Fq "$CUSTOM_IP" package/base-files/files/bin/config_generate || {

@@ -1,0 +1,65 @@
+--- a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc	2026-12-31 11:07:40.790683526 +0800
++++ b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc	2026-12-31 11:07:40.790706629 +0800
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env ucode
+-import { readfile } from "fs";
++import { open, readfile } from "fs";
+ import * as uci from 'uci';
+ 
+ const bands_order = [ "6G", "5G", "2G" ];
+@@ -31,6 +31,36 @@
+ 	}
+ }
+ 
++function is_jz07uv10_board(board) {
++	if (board.model?.id == "thwc,jz07uv10")
++		return true;
++	let compat = readfile("/proc/device-tree/compatible");
++	if (!compat)
++		return false;
++	return index(split(compat, "\0"), "thwc,jz07uv10") >= 0;
++}
++
++function is_onboard_wcn36xx(phy_name, phy) {
++	let uevent = readfile(`/sys/class/ieee80211/${phy_name}/device/uevent`);
++	if (uevent)
++		return !!match(uevent, /(^|\n)DRIVER=wcn36xx(\n|$)/);
++	return !!(phy.path && match(phy.path, /a204000\.remoteproc.*wcnss/));
++}
++
++function generate_random_psk() {
++	let f = open("/dev/urandom", "r");
++	if (!f)
++		return null;
++	let raw = f.read(12);
++	f.close();
++	if (!raw || length(raw) < 12)
++		return null;
++	let key = hexenc(raw);
++	if (!key || length(key) < 16)
++		return null;
++	return key;
++}
++
+ for (let phy_name, phy in board.wlan) {
+ 	let info = phy.info;
+ 	if (!info || !length(info.bands))
+@@ -92,6 +122,18 @@
+ 				defaults = null;
+ 			num_global_macaddr = board.wlan.defaults.ssids?.[band_name]?.mac_count;
+ 		}
++		if (!defaults && band_name == '2g' && is_jz07uv10_board(board) && is_onboard_wcn36xx(phy_name, phy)) {
++			let psk = generate_random_psk();
++			if (!psk) {
++				warn(`jz07uv10: failed to generate random Wi-Fi key for ${phy_name}, skipping default AP\n`);
++				continue;
++			}
++			defaults = {
++				ssid: "JZ07U_V10",
++				encryption: "psk2",
++				key: psk,
++			};
++		}
+ 
+ 		if (length(info.radios) > 0)
+ 			id += `\nset ${s}.radio='${radio.index}'`;

@@ -81,6 +81,10 @@ def seed_openwrt_tree(root: Path, profile_mk_marker: str = "openstick-jz07uv10")
     (root / "target/linux/msm89xx/image/msm8916.mk").write_text(
         f"{profile_mk_marker}\n", encoding="utf-8"
     )
+    (root / "package/network/config/wifi-scripts/files/lib/wifi").mkdir(parents=True)
+    (root / "package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc").write_text(
+        "JZ07U_V10\n", encoding="utf-8"
+    )
     (root / "target/linux/msm89xx/config-6.12").write_text(
         "CONFIG_USB_CONFIGFS=y\n"
         "CONFIG_USB_CONFIGFS_RNDIS=y\n"
