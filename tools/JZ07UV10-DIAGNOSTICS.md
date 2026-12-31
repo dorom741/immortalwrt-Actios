@@ -1,99 +1,34 @@
-# JZ07U_V10 9008 诊断清单
+# JZ07U_V10：p22 自动引导与 9008 诊断
 
-本文件是诊断说明，不是“已验证可刷机”承诺。当前没有 UART 和成功启动证据；每次只改变一个变量，并保留原厂 Android 回退能力。**不要加载 `patch0.xml`，不要改 GPT，不要刷真实 `hyp` 分区。**
+每轮只换一个变量。以同一构建的 `boot.img`、`system.img` 作对照，记录刷机工具／programmer 版本、SHA256 和 UART 日志。正式 `rawprogram.xml` 只写 eMMC 用户区 p22/p23。
 
-## 1. 文件用途
+## 已有证据
 
-ZIP 内：
+| 对照 | 已确认 | 尚待确认 |
+|---|---|---|
+| 28 日 RPM p4 | 内置 `run fastboot`；RAM 引导日志已到 Linux 并挂载 p23 | p22 的实际内容不由 RAM 启动结果证明 |
+| 29 日旧自动引导 p4 | 从 `0x60c60` 只读 `0x2834` 扇区（5,269,504 B）；日志镜像 5,308,416 B，second DTB 在 `0x503800`，读取窗口截断 DTB | 不能据此判断 9008 是否正确写入 p23 |
+| 29 日 p4 v2 | 同 LBA 读 `0x8000` 扇区（16 MiB）；签名对照件 SHA256 `3b945c0cba01f97483c41b9b10e09e03e00356b4486e9518174baff69a82c02a` | 从已正确写入的 p22 自动引导 |
 
-- `boot.img`：lk2nd + 虚拟 qhypstub 槽 + 位于 boot+512KiB 的 OpenWrt boot，供完整合并镜像测试。
-- `openwrt-boot.img`：仅 Linux 内核和 DTB，供 lk2nd `fastboot boot` 或 `fastboot flash boot` 使用。
-- `lk2nd.img`：原始二级引导器，供 D0 独立验证。
-- `system.img`：768MiB 展开尺寸的 Android sparse/ext4 rootfs。
-- `rawprogram.xml`：完整合并 boot + sparse system 两项清单。
+`Error: header_version must be >= 2 to get dtb` 后若继续出现 `second address`、加载 DTB 和 `Starting kernel`，Android v0 的 second 交接已发生。
 
-Release 独立资产（不在 ZIP 内）：
+## 先验证写入，再验证启动
 
-- `rawprogram-lk2nd.xml`：只在物理 boot 起点写 `lk2nd.img`。
-- `rawprogram-openwrt-boot.xml`：只在物理 boot+512KiB 写 `openwrt-boot.img`。
-- `rawprogram-system-sparse.xml`：只写 sparse `system.img`。
-- `rawprogram-system-raw.xml`：只写 raw `system.raw.img`；**该镜像需自行从 `system.img` 转换，发布资产不附带它。**
+1. 在写入后、设备首次启动前，从用户区回读 p22（LBA `396384`、`32768` 扇区）和 p23（LBA `429152`、`1638400` 扇区），保留原始文件。只对 p22 与 `boot.img` 等长的有效前缀计算 SHA256。
+2. p23 应是已展开的 ext4：偏移 `0x438` 的小端魔数为 `0xEF53`，超级块容量为 838,860,800 B。按 sparse chunk 的展开偏移比对 RAW/FILL；`DONT_CARE` 不逐字节比对。如果回读前缀等于 sparse 头及 chunk 数据而没有预期的 ext4 超级块，工具写入了容器。需要检查文件系统时，在副本上运行 `e2fsck -fn`。已经启动过的分区可能有正常写入，须标记回读时机。
+3. 固定已知可挂载的 p23：先在 28 日 RPM p4 下 `fastboot boot boot.img`；再从 U-Boot 串口运行 `mmc dev 0 0`、`mmc read ${loadaddr} 0x60c60 0x8000`、`bootm ${loadaddr}`。两条路径均进 Linux 后，仅替换为 p4 v2，记录 `count 32768 … OK`、`Starting kernel` 与 p23 挂载。
+4. 若只在 9008 sparse 路线复现，PC 上用 `simg2img system.img system.raw.img` 转为 800 MiB，使用独立的 `rawprogram-system-raw.xml`（`sparse="false"`）只写 p23，再回读。`rawprogram-system-sparse.xml` 则只写原始 sparse `system.img`，适合做同一变量的对照。保持 p4、p22 和 GPT 不变。
 
-`rawprogram-openwrt-boot.xml` 只用于已经保留 lk2nd 的布局。不要把 OS-only 镜像写到 boot 起点，否则会覆盖 lk2nd。
+## 从第一处失败定位
 
-## 2. 推荐单变量顺序
+- p22 回读不一致：检查工具、XML 和分区写入。
+- RAM 可启动、同一镜像从 eMMC 未交接：检查 U-Boot 的设备选择、读取窗口和 UART。
+- 已进入 Linux、根分区未挂载：检查 p23 读回和 ext4 日志。
+- 已挂载、未出现 RNDIS/ADB：检查是否重启、`jz07uv10-rndis-gadget` 与 FunctionFS 日志。旧构建可能因 `rootfs-resizer` 多重启一次；800 MiB 产线应移除该依赖。
+- RNDIS/ADB 已出现：通过 `adb shell 'cat /proc/cmdline; mount; date -u'` 确认实际系统；管理地址默认 `192.168.41.1`。无线 PHY 和蜂窝数据面分别验收。
 
-### D0：验证 lk2nd 本体
+## 电源阶段验收
 
-从原厂 Android 基线，只使用 `rawprogram-lk2nd.xml` 和 ZIP 内 `lk2nd.img`，不写 system/qhypstub，不改 GPT。
+在已验证 p4 v2 的基础上，记录 p4 红闪、30 秒取消／超时、p22 绿闪、system 绿常亮 30 秒、短按复亮和再次灭灯。另测 UART 中止、手动 fastboot、读盘失败回退及按键跨内核交接。写盘期间的长按应让当前写命令完成并返回应答，之后才请求关机。Boot ROM/SBL 和 Linux 输入驱动初始化前的完整按下／释放可能不可见。
 
-启动后记录：
-
-```bash
-fastboot devices
-fastboot getvar all
-fastboot oem help
-adb devices -l
-```
-
-同时记录 USB VID:PID。原厂 aboot 与 lk2nd 都可能使用 `18d1:d00d`，所以必须结合命令能力判断，不能只看端口名称。
-
-- 没有 fastboot：停止，先查 lk2nd 本体/设备兼容性，不做 system 实验。
-- 有 fastboot：可尝试官方支持的 `fastboot boot openwrt-boot.img` 做不写 OS 的交接测试；fastboot 消失本身不等于 Linux 成功。
-
-### D1：验证合并 boot 布局
-
-需要测试物理合并镜像时，只使用 ZIP 的 `boot.img`，并确保 lk2nd 与 OS boot 的输入来自同一 release。OS boot 必须位于物理 boot+512KiB；不要把合并 `boot.img` 用于 lk2nd `fastboot flash boot`。
-
-### A：原始 sparse system
-
-使用 `rawprogram-system-sparse.xml` 和 `system.img`。首次启动会执行根文件系统扩容并自动重启；ADB/RNDIS 在较晚的 `S90gc` 阶段才配置，需继续观察第二次启动。
-
-可能的外部证据：
-
-- fastboot `18d1:d00d`：只说明 bootloader，不说明 OpenWrt 已启动。
-- OpenWrt gadget `18d1:d001`、RNDIS、`adb devices`：说明 gadget 用户空间已运行；用 `adb shell` 继续确认系统身份。
-- 开放 SSID `ImmortalWrt`：Wi-Fi 驱动和固件正常时是独立用户空间证据；没有 SSID 不能单独证明未启动。
-- RNDIS 网卡出现后，检查 DHCP，并尝试 ping/SSH/HTTP `192.168.1.1`。
-
-ADB 可用时：
-
-```bash
-adb shell 'cat /etc/openwrt_release'
-adb shell 'cat /proc/cmdline'
-adb shell 'cat /proc/partitions'
-adb shell 'mount'
-```
-
-预期 CMDLINE 包含 `root=/dev/mmcblk0p23`。
-
-### B：仅隔离 sparse/Firehose 兼容性
-
-仅当 A 的刷机工具明确报 sparse/metadata 错误，或 A/B 需要排查容器兼容性时：
-
-```bash
-simg2img system.img system.raw.img
-```
-
-然后使用 `rawprogram-system-raw.xml`。不要同时执行 `e2fsck -fy`、改 DTS、改 boot 或改 GPT，否则无法知道哪个变量起效。
-
-sparse→raw 不是已确认修复，也不会自动修复 ext4 元数据。只有日志明确指向 ext4 错误时，才另设单独变量检查文件系统。
-
-## 3. 失败后的只读回读
-
-**在恢复 Android 之前**，用已验证可用的 9008 工具只读备份 boot、GPT 和 system，记录文件 SHA256；不要先恢复再分析。
-
-- boot 回读：核对 lk2nd、508–512KiB qhypstub 槽、+512KiB OS boot 是否与实际 release 一致。
-- system 回读：检查 p23 是否出现首次启动生成的 `/etc/config/network`、`/etc/config/wireless`，以及根文件系统是否已扩容到分区容量。
-
-这些变化可证明 rootfs 曾挂载并写入。如果 rootfs 已运行但 USB/Wi-Fi 不可用，应转查 `gc/adbd/RNDIS` 和驱动，而不是盲目重编 system。
-
-## 4. 验证边界
-
-CI 会校验发布镜像的 GPT 映射、Android boot 头、DTB、eMMC 静态属性、sparse 几何和 ext4 superblock。静态通过不证明：
-
-- 实际刷写落点和写入内容正确；
-- lk2nd/qhypstub 能在本机完成交接；
-- Linux、eMMC、rootfs、USB gadget、Wi-Fi 能正常运行。
-
-实机结论必须来自上述外部证据、回读内容或 UART 日志。
+在电池和持续 USB 供电下，分别核对关机与正常重启。当前 BL31 的 `SYSTEM_OFF` 和复位共用 PS_HOLD；若 U-Boot 关机实际重启，单独诊断 PM8916／PSCI。Linux 应通过 `/sbin/poweroff` 有序退出，之后检查 ext4，并确认 USB 管理通道在只灭灯时持续可用。

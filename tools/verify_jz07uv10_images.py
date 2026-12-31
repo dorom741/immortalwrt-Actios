@@ -4,7 +4,9 @@
 import argparse
 import struct
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -21,6 +23,11 @@ SYSTEM_LBA = 429152
 SYSTEM_SECTORS = 1638400             # 800 MiB
 ROOTFS_MIB = 800
 EXPECTED_ROOT = "root=/dev/mmcblk0p23"
+FLASH_FILES = {
+    "boot.img", "system.img", "rawprogram.xml", "fastboot.exe", "adb.exe",
+    "AdbWinApi.dll", "AdbWinUsbApi.dll", "edl_config.json",
+    "刷入JZ07U_V10.bat", "jz07uv10-flash.ps1", "JZ07UV10-FLASH.md",
+}
 
 # Stable manifest names for the complete functional closure of the JZ07U_V10
 # network/VPN/RNDIS profile. Shared-library ABI names (for example
@@ -586,32 +593,50 @@ def program(filename, label, start, sectors, sparse):
     })
 
 
+def rawprogram_entries(boot, system):
+    return [program(boot.name, "boot", BOOT_LBA, BOOT_SECTORS, False),
+            program(system.name, "system", SYSTEM_LBA, SYSTEM_SECTORS, True)]
+
+
 def write_rawprogram(output, boot, system):
     root = ET.Element("data")
     root.append(ET.Comment(" JZ07U_V10 stock GPT; no GPT/patch entries. "))
-    root.append(ET.Comment(" boot.img is the U-Boot-chain image (gzip kernel + DTB second stage); boot-lk2nd.img is the lk2nd-chain combined image. "))
-    root.append(program(boot.name, "boot", BOOT_LBA, BOOT_SECTORS, False))
-    root.append(program(system.name, "system", SYSTEM_LBA, SYSTEM_SECTORS, True))
+    root.extend(rawprogram_entries(boot, system))
     ET.indent(root, space="  ")
     output.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(root).write(output, encoding="utf-8", xml_declaration=True)
 
 
-def write_diagnostic_rawprograms(output_dir, boot, system, lk2nd):
+def validate_rawprogram(path, boot, system):
+    root = ET.parse(path).getroot()
+    expected = rawprogram_entries(boot, system)
+    if (root.tag != "data" or not boot.is_file() or not system.is_file() or
+            [(entry.tag, entry.attrib) for entry in root] !=
+            [(entry.tag, entry.attrib) for entry in expected] or
+            any(len(entry) for entry in root)):
+        raise ValueError(f"{path}: expected exactly the p22 boot and p23 sparse system writes")
+
+
+def write_flash_zip(stage, output):
+    entries = {path.name: path for path in stage.iterdir()}
+    if entries.keys() != FLASH_FILES or any(not path.is_file() or path.is_symlink()
+                                             for path in entries.values()):
+        raise ValueError(f"{stage}: missing {sorted(FLASH_FILES - entries.keys())}, "
+                         f"extra {sorted(entries.keys() - FLASH_FILES)} or non-regular file")
+    with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".zip.part", delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in sorted(entries):
+                archive.write(entries[name], name)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_diagnostic_rawprograms(output_dir, system, lk2nd):
     output_dir.mkdir(parents=True, exist_ok=True)
     variants = {
-        "rawprogram-lk2nd.xml": [
-            program(lk2nd.name, "boot", BOOT_LBA, BOOT_SECTORS, False)
-        ],
-        "rawprogram-openwrt-boot.xml": [
-            program(
-                "openwrt-boot.img",
-                "boot",
-                BOOT_LBA + LK2ND_OFFSET // 512,
-                BOOT_SECTORS - LK2ND_OFFSET // 512,
-                False,
-            )
-        ],
         "rawprogram-system-sparse.xml": [
             program(system.name, "system", SYSTEM_LBA, SYSTEM_SECTORS, True)
         ],
@@ -619,6 +644,14 @@ def write_diagnostic_rawprograms(output_dir, boot, system, lk2nd):
             program("system.raw.img", "system", SYSTEM_LBA, SYSTEM_SECTORS, False)
         ],
     }
+    if lk2nd:
+        variants["rawprogram-lk2nd.xml"] = [
+            program(lk2nd.name, "boot", BOOT_LBA, BOOT_SECTORS, False)
+        ]
+        variants["rawprogram-openwrt-boot.xml"] = [program(
+            "openwrt-boot.img", "boot", BOOT_LBA + LK2ND_OFFSET // 512,
+            BOOT_SECTORS - LK2ND_OFFSET // 512, False,
+        )]
     for filename, programs in variants.items():
         root = ET.Element("data")
         root.append(ET.Comment(" JZ07U_V10 stock GPT; diagnostic single-image write; no GPT/patch entries. "))
@@ -646,6 +679,7 @@ def main():
     parser.add_argument("--qhypstub", type=Path)
     parser.add_argument("--lk2nd-combined", type=Path)
     parser.add_argument("--rawprogram-out", type=Path)
+    parser.add_argument("--flash-zip", type=Path, help="write a flat flash ZIP from the image directory")
     parser.add_argument("--deep-validation", action="store_true")
     parser.add_argument("--gpt", type=Path, help="stock GPT image required by --deep-validation")
     parser.add_argument("--diagnostics-out", type=Path)
@@ -668,13 +702,17 @@ def main():
         for name, value in (
             ("--system", args.system),
             ("--manifest", args.manifest),
-            ("--lk2nd", args.lk2nd),
-            ("--qhypstub", args.qhypstub),
         )
         if value is None
     ]
     if missing:
         parser.error("the following arguments are required: " + ", ".join(missing))
+    if args.lk2nd_combined and not (args.lk2nd and args.qhypstub):
+        parser.error("--lk2nd-combined requires --lk2nd and --qhypstub")
+    if args.flash_zip and (not args.rawprogram_out or
+                          args.rawprogram_out.parent != args.boot.parent or
+                          args.system.parent != args.boot.parent):
+        parser.error("--flash-zip requires images and --rawprogram-out in the same directory")
     if args.deep_validation and args.gpt is None:
         errors.append("--deep-validation requires --gpt")
     if args.gpt is not None:
@@ -684,8 +722,10 @@ def main():
     validate_manifest(args.manifest, errors)
     if args.kernel_config:
         validate_kernel_config(args.kernel_config, errors)
-    validate_lk2nd(args.lk2nd, errors)
-    validate_qhypstub(args.qhypstub, errors)
+    if args.lk2nd:
+        validate_lk2nd(args.lk2nd, errors)
+    if args.qhypstub:
+        validate_qhypstub(args.qhypstub, errors)
     if args.lk2nd_combined:
         validate_os_boot(args.lk2nd_combined, errors, deep=args.deep_validation)
         validate_combined_lk2nd(args.lk2nd_combined, args.lk2nd, errors)
@@ -697,10 +737,17 @@ def main():
     if args.rawprogram_out:
         write_rawprogram(args.rawprogram_out, args.boot, args.system)
         print(f"OK: wrote {args.rawprogram_out}")
+    if args.flash_zip:
+        try:
+            validate_rawprogram(args.rawprogram_out, args.boot, args.system)
+            write_flash_zip(args.boot.parent, args.flash_zip)
+        except (ET.ParseError, OSError, ValueError) as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
+        print(f"OK: wrote {args.flash_zip}")
     if args.diagnostics_out:
         write_diagnostic_rawprograms(
             args.diagnostics_out,
-            args.boot,
             args.system,
             args.lk2nd,
         )

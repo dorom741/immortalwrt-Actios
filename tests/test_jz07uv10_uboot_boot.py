@@ -24,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -511,8 +513,11 @@ class UbootBootVerifyTests(unittest.TestCase):
 
 
 class UbootBootWorkflowTests(unittest.TestCase):
-    """The jz07uv10 CI package must ship the U-Boot-chain image as boot.img
-    and keep the lk2nd-chain combined image under a distinct name."""
+    FLASH_FILES = {
+        "boot.img", "system.img", "rawprogram.xml", "fastboot.exe", "adb.exe",
+        "AdbWinApi.dll", "AdbWinUsbApi.dll", "edl_config.json",
+        "刷入JZ07U_V10.bat", "jz07uv10-flash.ps1", "JZ07UV10-FLASH.md",
+    }
 
     @classmethod
     def setUpClass(cls):
@@ -520,21 +525,78 @@ class UbootBootWorkflowTests(unittest.TestCase):
             PROJECT_ROOT / ".github/workflows/Build_高通410 imm.yml"
         ).read_text(encoding="utf-8")
         cls.flash_doc = PROJECT_ROOT / "tools/JZ07UV10-FLASH.md"
+        spec = importlib.util.spec_from_file_location(
+            "verify_jz07uv10_images", PROJECT_ROOT / "tools/verify_jz07uv10_images.py"
+        )
+        cls.verify = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.verify)
 
     def test_workflow_builds_the_uboot_boot_image_from_the_os_payload(self):
         self.assertIn("build_jz07uv10_uboot_boot.py", self.workflow)
-        self.assertIn("--os-boot flash_package/openwrt-boot.img", self.workflow)
+        self.assertIn("--os-boot openwrt-boot.img", self.workflow)
         self.assertIn("--output flash_package/boot.img", self.workflow)
 
-    def test_workflow_keeps_the_combined_image_under_a_distinct_name(self):
-        self.assertIn("--output flash_package/boot-lk2nd.img", self.workflow)
-        combiner = self.workflow.index("build_jz07uv10_boot.py")
-        block = self.workflow[combiner : combiner + 400]
-        self.assertNotIn("--output flash_package/boot.img", block)
+    def test_release_zip_has_single_boot_image(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp) / "flash_package"
+            stage.mkdir()
+            for name in self.FLASH_FILES:
+                (stage / name).write_bytes(b"fixture")
+            archive = stage.parent / "OpenWrt_jz07uv10_test_刷机包.zip"
+            self.verify.write_flash_zip(stage, archive)
+            with zipfile.ZipFile(archive) as package:
+                self.assertEqual(self.FLASH_FILES, set(package.namelist()))
+                self.assertEqual(len(self.FLASH_FILES), len(package.namelist()))
+            for unwanted in ("boot-lk2nd.img", "lk2nd.img", "openwrt-boot.img", "inner.zip"):
+                with self.subTest(unwanted=unwanted):
+                    extra = stage / unwanted
+                    extra.touch()
+                    with self.assertRaises(ValueError):
+                        self.verify.write_flash_zip(stage, archive)
+                    extra.unlink()
 
-    def test_workflow_verifies_both_boot_images(self):
-        self.assertIn("--boot flash_package/boot.img", self.workflow)
-        self.assertIn("--lk2nd-combined flash_package/boot-lk2nd.img", self.workflow)
+        import yaml
+
+        steps = yaml.safe_load(self.workflow)["jobs"]["build"]["steps"]
+        upload = next(step for step in steps if step["name"] == "Upload JZ07U flash ZIP")
+        self.assertEqual("actions/upload-artifact@v7.0.1", upload["uses"])
+        self.assertEqual(False, upload["with"]["archive"])
+        self.assertEqual("${{ steps.organize_jz07.outputs.zip_path }}", upload["with"]["path"])
+
+    def test_rawprogram_targets_two_matching_images(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp)
+            boot = stage / "boot.img"
+            system = stage / "system.img"
+            xml = stage / "rawprogram.xml"
+            boot.touch()
+            system.touch()
+            self.verify.write_rawprogram(xml, boot, system)
+            self.verify.validate_rawprogram(xml, boot, system)
+            entries = ET.parse(xml).getroot()
+            self.assertEqual([
+                ("boot.img", "396384", "32768", "false", "0", "512"),
+                ("system.img", "429152", "1638400", "true", "0", "512"),
+            ], [tuple(entry.attrib[key] for key in (
+                "filename", "start_sector", "num_partition_sectors", "sparse",
+                "physical_partition_number", "SECTOR_SIZE_IN_BYTES",
+            )) for entry in entries])
+            for index, key, wrong in (
+                (0, "filename", "boot-lk2nd.img"),
+                (0, "start_sector", "397408"),
+                (1, "sparse", "false"),
+                (1, "physical_partition_number", "1"),
+            ):
+                with self.subTest(key=key, wrong=wrong):
+                    tree = ET.fromstring(ET.tostring(entries))
+                    tree[index].set(key, wrong)
+                    ET.ElementTree(tree).write(xml)
+                    with self.assertRaises(ValueError):
+                        self.verify.validate_rawprogram(xml, boot, system)
+            entries.append(ET.Element("patch"))
+            ET.ElementTree(entries).write(xml)
+            with self.assertRaises(ValueError):
+                self.verify.validate_rawprogram(xml, boot, system)
 
     def test_the_flash_doc_ships_in_the_package(self):
         text = self.flash_doc.read_text(encoding="utf-8")

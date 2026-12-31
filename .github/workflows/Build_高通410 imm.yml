@@ -635,6 +635,8 @@ jobs:
         CONFIG_PACKAGE_modemmanager=y
         CONFIG_PACKAGE_luci-proto-modemmanager=y
         CONFIG_PACKAGE_rmtfs=y
+        CONFIG_PACKAGE_jz07uv10-powerd=y
+        CONFIG_PACKAGE_qmi-modem-410-init=y
         CONFIG_PACKAGE_qcom-msm8916-openstick-jz07uv10-wcnss-firmware=y
         CONFIG_PACKAGE_qcom-msm8916-wcnss-openstick-jz07uv10-nv=y
         EOF
@@ -651,8 +653,18 @@ jobs:
           die "rootfs 仍包含 /etc/uci-defaults/00_rootfs_resizer"
         [[ ! -e "$ROOTFS_DIR/etc/uci-defaults/40_luci-theme-liquid-default" ]] ||
           die "rootfs 仍包含 Liquid 默认脚本"
-        [[ -f "$ROOTFS_DIR/www/guide.html" && ! -e "$ROOTFS_DIR/www/index.html" ]] ||
-          die "rootfs 指南入口不是 /guide.html 或 /index.html 仍存在"
+        [[ -s "$ROOTFS_DIR/www/guide.html" && -s "$ROOTFS_DIR/www/content.json" ]] ||
+          die "rootfs 缺少 /guide.html 或指南数据"
+        grep -Fq 'cgi-bin/luci/' "$ROOTFS_DIR/www/index.html" ||
+          die "rootfs 首页没有指向 LuCI"
+        [[ -x "$ROOTFS_DIR/etc/init.d/jz07uv10-time-floor" &&
+           -L "$ROOTFS_DIR/etc/rc.d/S05jz07uv10-time-floor" ]] &&
+          grep -Eq '^TIME_FLOOR="[1-9][0-9]*"$' "$ROOTFS_DIR/etc/init.d/jz07uv10-time-floor" ||
+          die "rootfs 未启用有效的开机时间下限"
+        [[ -x "$ROOTFS_DIR/usr/sbin/jz07uv10-powerd" &&
+           -L "$ROOTFS_DIR/etc/rc.d/S99jz07uv10-powerd" &&
+           -s "$ROOTFS_DIR/lib/preinit/06_jz07uv10_power" ]] ||
+          die "rootfs 电源键监听器或启动入口缺失"
         [[ -x "$ROOTFS_DIR/bin/bash" ]] || die "rootfs 缺少可执行 /bin/bash"
         grep -Fqx '/bin/bash' "$ROOTFS_DIR/etc/shells" ||
           die "rootfs /etc/shells 缺少 /bin/bash"
@@ -670,8 +682,9 @@ jobs:
           die "rootfs 缺少 WCNSS remoteproc 内核模块"
         [[ -x "$ROOTFS_DIR/usr/sbin/wpad" ]] || die "rootfs 缺少 /usr/sbin/wpad"
         [[ -x "$ROOTFS_DIR/usr/sbin/iw" ]] || die "rootfs 缺少 /usr/sbin/iw"
-        [[ -s "$ROOTFS_DIR/lib/firmware/wcnss.mdt" ]] ||
-          die "rootfs 缺少 /lib/firmware/wcnss.mdt"
+        [[ -s "$ROOTFS_DIR/lib/firmware/wcnss.mdt" &&
+           -n "$(find "$ROOTFS_DIR/lib/firmware" -name 'wcnss.b*' -size +0c -print -quit)" ]] ||
+          die "rootfs 缺少 WCNSS 固件头或段文件"
         [[ -s "$ROOTFS_DIR/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin" ]] ||
           die "rootfs 缺少 /lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin"
         grep -Fq 'JZ07U_V10' "$ROOTFS_DIR/lib/wifi/mac80211.uc" ||
@@ -699,43 +712,22 @@ jobs:
 
         # 外层 gzip 只解一次；system.img 解压后仍是 Android sparse。
         gzip -t "$BOOT_GZ" "$SYSTEM_GZ"
-        gzip -dc "$BOOT_GZ" > flash_package/openwrt-boot.img
+        gzip -dc "$BOOT_GZ" > openwrt-boot.img
         gzip -dc "$SYSTEM_GZ" > flash_package/system.img
 
-        printf '%s  %s\n' \
-          '339a96e21ce5967f9234b1e0ade378da2cb4bb11d90a41c66e41d951642ca9ab' \
-          "$GITHUB_WORKSPACE/tools/lk2nd.img" |
-          sha256sum -c - >/dev/null ||
-          die "tools/lk2nd.img SHA256 不匹配"
-        printf '%s  %s\n' \
-          '1f87ff0f469f19a45995b211acb7ac876a7b3be32658ee46838b430e957b3049' \
-          "$GITHUB_WORKSPACE/tools/qhypstub.bin" |
-          sha256sum -c - >/dev/null ||
-          die "tools/qhypstub.bin SHA256 不匹配"
         printf '%s  %s\n' \
           '6ac671195b1b0d67b63e398dca22edf304b3db01badb7f8f2ed8a94124c92eba' \
           "$GITHUB_WORKSPACE/tools/gpt_main0.bin" |
           sha256sum -c - >/dev/null ||
           die "tools/gpt_main0.bin SHA256 不匹配；仅用于校验，不得刷入"
 
-        # 保留原始 lk2nd，供 lk2nd 下 fastboot flash lk2nd 使用。
-        cp "$GITHUB_WORKSPACE/tools/lk2nd.img" flash_package/lk2nd.img
-
         # U-Boot 链 boot.img（刷 p22 的唯一正确格式）：Android v0 + gzip 内核
         # + DTB second 区。msm89xx 产线把 DTB appended 在 kernel 区尾、三合一
         # 又把 OS boot 藏在 512KiB lk2nd 前缀后，U-Boot bootm 两者都拿不到
         # DTB，会以 "FDT and ATAGS support not compiled in" panic 复位。
         python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_uboot_boot.py" \
-          --os-boot flash_package/openwrt-boot.img \
+          --os-boot openwrt-boot.img \
           --output flash_package/boot.img
-
-        # lk2nd 链三合一（lk2nd[0,508KiB) + qhypstub[508KiB,512KiB) + OS boot[512KiB,...)，
-        # 只给 p4=lk2nd 的原生 openstick 链用；本项目的 p4 是 U-Boot，不要刷它。
-        python3 "$GITHUB_WORKSPACE/tools/build_jz07uv10_boot.py" \
-          --lk2nd "$GITHUB_WORKSPACE/tools/lk2nd.img" \
-          --qhypstub "$GITHUB_WORKSPACE/tools/qhypstub.bin" \
-          --os-boot flash_package/openwrt-boot.img \
-          --output flash_package/boot-lk2nd.img
 
         KERNEL_DIR="$(make -C "$OPENWRT_ROOT/target/linux/msm89xx" \
           TOPDIR="$OPENWRT_ROOT" --no-print-directory val.LINUX_DIR)" ||
@@ -751,41 +743,34 @@ jobs:
         [[ -s "$KERNEL_CONFIG" ]] ||
           die "最终 kernel config 不存在: $KERNEL_CONFIG"
 
+        for asset in adb.exe fastboot.exe AdbWinApi.dll AdbWinUsbApi.dll edl_config.json; do
+          cp "$GITHUB_WORKSPACE/刷机脚本/$asset" flash_package/
+        done
+        sed 's/\r\?$/\r/' "$GITHUB_WORKSPACE/tools/jz07uv10-flash.bat" > flash_package/刷入JZ07U_V10.bat
+        cp "$GITHUB_WORKSPACE/tools/jz07uv10-flash.ps1" flash_package/
+        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-FLASH.md" flash_package/
+        ZIP_NAME="OpenWrt_${PROFILE}${{ env.FILE_DATE }}_刷机包.zip"
         python3 "$GITHUB_WORKSPACE/tools/verify_jz07uv10_images.py" \
           --boot flash_package/boot.img \
-          --lk2nd-combined flash_package/boot-lk2nd.img \
           --system flash_package/system.img \
           --manifest "$MANIFEST" \
           --kernel-config "$KERNEL_CONFIG" \
-          --lk2nd "$GITHUB_WORKSPACE/tools/lk2nd.img" \
-          --qhypstub "$GITHUB_WORKSPACE/tools/qhypstub.bin" \
           --deep-validation \
           --gpt "$GITHUB_WORKSPACE/tools/gpt_main0.bin" \
           --rawprogram-out flash_package/rawprogram.xml \
+          --flash-zip "release_files/$ZIP_NAME" \
           --diagnostics-out release_files
 
         cp "$GITHUB_WORKSPACE/tools/JZ07UV10-DIAGNOSTICS.md" release_files/
-        cp "$GITHUB_WORKSPACE/tools/JZ07UV10-FLASH.md" flash_package/
-
-        # 通用脚本只复制到暂存目录；源文件保留，仅从 JZ07 发布包移除 BAT。
-        cp -r "$GITHUB_WORKSPACE/刷机脚本/." flash_package/
-        [[ -f "$GITHUB_WORKSPACE/刷机脚本/一键升级补丁.bat" ]] ||
-          die "通用 BAT 源文件不应被删除"
-        rm -f flash_package/一键升级补丁.bat
-        [[ ! -e flash_package/一键升级补丁.bat ]] ||
-          die "JZ07 发布包仍包含一键升级补丁.bat"
-
-        ZIP_NAME="OpenWrt_${PROFILE}${{ env.FILE_DATE }}_刷机包.zip"
-        (cd flash_package && zip -r "../$ZIP_NAME" .)
-
-        mv "$ZIP_NAME" release_files/
         cp "$MANIFEST" release_files/
         for metadata in config.buildinfo feeds.buildinfo version.buildinfo sha256sums; do
           [[ -f "$metadata" ]] || die "缺少 release 元数据: $metadata"
         done
         cp config.buildinfo feeds.buildinfo version.buildinfo sha256sums release_files/
+        (cd release_files && sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256")
 
         echo "FIRMWARE=$TARGET_DIR/release_files" >> "$GITHUB_ENV"
+        echo "zip_path=$TARGET_DIR/release_files/$ZIP_NAME" >> "$GITHUB_OUTPUT"
         echo "status=success" >> "$GITHUB_OUTPUT"
 
     - name: Organize files
@@ -829,10 +814,28 @@ jobs:
 
     - name: Upload firmware directory
       uses: actions/upload-artifact@main
-      if: ${{ (steps.organize.outputs.status == 'success' || steps.organize_jz07.outputs.status == 'success') && !cancelled() }}
+      if: ${{ steps.organize.outputs.status == 'success' && !cancelled() }}
       with:
         name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE }}
+
+    - name: Upload JZ07U flash ZIP
+      uses: actions/upload-artifact@v7.0.1
+      if: ${{ steps.organize_jz07.outputs.status == 'success' && env.JZ07UV10_PROBE != '1' && !cancelled() }}
+      with:
+        path: ${{ steps.organize_jz07.outputs.zip_path }}
+        archive: false
+        if-no-files-found: error
+
+    - name: Upload JZ07U build information
+      uses: actions/upload-artifact@v7.0.1
+      if: ${{ steps.organize_jz07.outputs.status == 'success' && env.JZ07UV10_PROBE != '1' && !cancelled() }}
+      with:
+        name: JZ07U_V10_build_info${{ env.FILE_DATE }}
+        path: |
+          ${{ env.FIRMWARE }}/*
+          !${{ steps.organize_jz07.outputs.zip_path }}
+        if-no-files-found: error
 
     - name: Upload JZ07U rescue boot artifact
       uses: actions/upload-artifact@main

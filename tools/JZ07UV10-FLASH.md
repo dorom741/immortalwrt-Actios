@@ -1,27 +1,41 @@
 # JZ07U_V10 刷写文件说明（U-Boot 链）
 
-本设备的 p4 分区是 U-Boot。U-Boot 引导 p22 的方式是 Android boot image 的
-**second 区找 DTB**——second 区没有 DTB 时它会直接复位，串口报
-`FDT and ATAGS support not compiled in`。下表告诉你哪个文件刷哪个分区。
+解压 `OpenWrt_jz07uv10_*_刷机包.zip` 一次即可使用。自动引导需要 p4 U-Boot v2
+或更新版（从 `0x60c60` 读 `0x8000` 扇区）；p4 独立交付。旧版只读 `0x2834`
+扇区，遇到较大的镜像会截断 second 区。这个刷机包只写 p22 和 p23。
 
 | 文件 | 刷到哪 | 说明 |
 |---|---|---|
 | `boot.img` | **p22 (boot)** | **U-Boot 链唯一正确的 boot 镜像**：Android v0，内核 gzip 压缩，DTB 在 second 区。CI 已逐项校验（`verify_jz07uv10_images.py --boot`） |
-| `system.img` | p23 (system) | Android sparse ext4 rootfs |
-| `lk2nd.img` | p4（仅 lk2nd 链） | 原生 openstick lk2nd 链的引导器；本项目 p4 已是 U-Boot，**不要刷** |
-| `boot-lk2nd.img` | 不要刷 p22 | lk2nd 链三合一物理镜像（lk2nd + qhypstub + OS boot），仅给 p4=lk2nd 的设备/9008 线刷用。U-Boot 会把它的 lk2nd 头当内核解析并复位 |
-| `openwrt-boot.img` | 不要刷 p22 | msm89xx 产线原始 OS boot（DTB appended 在内核区尾，second 区为空），U-Boot bootm 拿不到 DTB。它是 `boot.img` 的原料，保留用于诊断 |
-| `rawprogram.xml` | 9008 线刷 | 写 p22=boot.img、p23=system.img，不动 GPT |
+| `system.img` | p23 (system) | Android sparse，展开为 800 MiB ext4 |
+| `rawprogram.xml` | 9008 线刷 | 写 eMMC 用户区 p22 与 p23；无 GPT 或 patch 条目 |
+
+`openwrt-boot.img` 是转换用的 appended-DTB 输入。`boot-lk2nd.img` 和独立 `lk2nd.img`
+属于旧引导链。这三者不在正式包内；U-Boot 引导使用这里的 `boot.img`。
 
 ## 快速刷写（fastboot，p4 为 U-Boot 时）
 
+Windows 可运行 `刷入JZ07U_V10.bat`。脚本先核对唯一设备、机型、两个分区容量及设备的
+`max-download-size`，输入 `FLASH` 后才写盘。有一步失败就结束。随包 fastboot 32.0.0
+支持按报告的限制重分 sparse；使用命令行时也应查询该限制，不使用 `-S 200m`。
+如果本机的 PowerShell 策略禁止运行 `.ps1`，使用下方的 fastboot 命令即可。
+
 ```sh
+fastboot getvar product
+fastboot getvar max-download-size
 fastboot flash boot boot.img
 fastboot flash system system.img
 fastboot reboot
 ```
 
 `fastboot boot boot.img` 可不刷分区直接从内存引导验证。
+
+## 9008 sparse 对照
+
+使用随包 XML 和支持 Android sparse 的刷机工具。首次启动前回读 p22/p23，核对镜像
+有效前缀与 ext4 超级块。如果 p23 回读显示工具只写了 sparse 容器，用
+`simg2img system.img system.raw.img` 配独立资产 `rawprogram-system-raw.xml`，只重测 p23。
+详细判定见构建信息中的 `JZ07UV10-DIAGNOSTICS.md`。
 
 ## 常见报错对照
 
@@ -30,7 +44,13 @@ fastboot reboot
 | `FDT and ATAGS support not compiled in` 后复位 | 刷进 p22 的镜像 second 区没有 DTB（例如误刷 `boot-lk2nd.img` 或 `openwrt-boot.img`） | 重刷 `boot.img` |
 | `Kernel command line: lk2nd` + `size 332 KiB` | 同上——镜像头是 lk2nd 的 | 同上 |
 | `adb devices` 有设备但无网络 | legacy g_ether 的 VID/PID 撞 ADB ID | 2026-12 起的固件已改发 RNDIS（VID 0x18d1 / PID 0xd001），主机侧装 RNDIS 驱动 |
-| `opkg update` 报 `SSL verify error: certificate is not yet valid`（wget 返回 5） | 本机无电池 RTC，开机时钟停在 1970，证书尚未生效 | 新固件开机自动把时钟抬到构建时刻，NTP 可用后自动校准；旧固件可先 `date -s @<unix 秒>` 再 `opkg update` |
+| `opkg update` 报 `SSL verify error: certificate is not yet valid`（wget 返回 5） | 设备时间早于证书生效时间；旧日志曾显示 RTC 从 1970 年启动 | 新固件先以实际构建时间作为下限，联网后由 `sysntpd` 校准。旧固件或更换证书后仍报错时，先校准真实时间。 |
+
+已运行旧固件时，可在时间正确的 Linux/macOS 主机上执行（设备需要可达软件源）：
+
+```sh
+adb shell "date -s @$(date +%s) && opkg update"
+```
 
 ## ADB
 
@@ -38,9 +58,8 @@ fastboot reboot
 gadget 上追加一个 FunctionFS function，拉起 `adbd`。RNDIS 与 ADB 共用一条 USB
 复合设备，**ADB 起不来不影响 RNDIS**（设备照常发 RNDIS，只是没有 ADB）。
 
-Windows 侧需要一次性装驱动：这份 `adbd` 不带 Microsoft OS 描述符，无法像 RNDIS
-那样免驱。用 Zadig 选 `ADB Interface (FF/42/01)` → 装 **WinUSB**，之后
-`adb devices` 就能看到设备。
+`adbd` 通过 FunctionFS v2 提供 WinUSB 和接口 GUID 描述符。Windows 首次连接时应绑定
+ADB 子接口；在未装过旧驱动的主机上用 `adb devices -l` 验收绑定结果。
 
 Linux 主机不需要装驱动（内核 `rndis_host`/`usbfs` 已内建）。
 
@@ -62,28 +81,28 @@ UDC=$(cat $G/UDC); echo "" > $G/UDC; echo "$UDC" > $G/UDC   # 重新枚举
 
 ## 网络
 
-固件里的 `br-lan` 是 `192.168.41.1/24`，DHCP **不下发默认网关和 DNS**（PC 接上
-USB 后保留自己的网关和 DNS，路由表零变化）。这两个值是**编译期写进镜像**的
-（改 `config_generate` 与 dnsmasq 的配置模板），刷完即生效，不需要任何额外操作。
+默认管理地址是 `192.168.41.1/24`（如构建时显式用了 `__ip__`，以该次构建说明为准）。
+访问 `/` 进入 LuCI Argon，指南在 `/guide.html`；root 登录默认 GNU Bash。
+`br-lan` 保留 `usb0`；LAN DHCPv4 不下发默认网关和 DNS，主机可继续使用原有网络。
 
 注意：这条规则对 `br-lan` 的所有客户端生效，**WiFi 客户端同样拿不到网关**。
-要恢复 WiFi 共享上网，删掉两条 `dhcp_option` 即可（一行 uci，完全可逆）：
+要恢复 WiFi 共享上网，可删除两条选项并提交：
 
 ```sh
 uci del_list dhcp.lan.dhcp_option '3'
 uci del_list dhcp.lan.dhcp_option '6'
+uci commit dhcp
 /etc/init.d/dnsmasq restart
 ```
 
-存量设备（不刷 p23）手动改网络，跑这几行即可（效果与刷机相同）：
+恢复旧备份后，如果 `dhcp.lan.dhcp_option` 仍是旧式 `3` / `6` 标量且没有自定义
+DHCP 选项，可重新建立这两条列表：
 
 ```sh
-uci set network.lan.ipaddr='192.168.41.1/24'
+uci -q delete dhcp.lan.dhcp_option
 uci add_list dhcp.lan.dhcp_option '3'
 uci add_list dhcp.lan.dhcp_option '6'
-uci commit network
 uci commit dhcp
-/etc/init.d/network restart
 /etc/init.d/dnsmasq restart
 ```
 
@@ -117,6 +136,5 @@ python3 tools/verify_jz07uv10_images.py --boot-only --boot boot.img
 dd if=boot.img of=/dev/mmcblk0p22 conv=fsync
 ```
 
-若 fastboot 刷 800 MiB 镜像因主机 RAM/USB 带宽失败，先把镜像稀疏化
-（`img2simg system.img system.simg`）再刷；产线的 `system.img` 本身已是
-Android sparse 格式。
+如果 fastboot 不能分块写入，先核对 `max-download-size` 与客户端版本，再重试同一份
+Android sparse 镜像；9008 raw 对照只用于判断对应工具是否正确展开 sparse。

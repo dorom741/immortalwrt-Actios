@@ -42,10 +42,8 @@ PAGE_SIZE = 2048
 HEADER_SIZE = PAGE_SIZE
 LK2ND_OFFSET = 512 * 1024
 BOOT_PARTITION_SIZE = 16 * 1024 * 1024
-# The autoboot U-Boot reads a fixed 10292-sector window from the boot
-# partition (mmc read ... 0x2834).  A larger image is only fully reachable
-# through `fastboot boot`, or through a bootcmd that reads the whole
-# partition.
+# The old autoboot test image read 10292 sectors. This is a compatibility
+# warning only; p4 v2 and later read the entire 16 MiB partition.
 BOOTCMD_SECTORS = 10292
 REQUIRED_ROOT = "/dev/mmcblk0p23"
 
@@ -186,14 +184,13 @@ def report(output: Path) -> None:
     if size > BOOTCMD_SECTORS * 512:
         print(
             f"OK: wrote {output} ({size} bytes). WARNING: this does not fit the "
-            f"{BOOTCMD_SECTORS}-sector bootcmd read of the current autoboot "
-            "U-Boot; flash it, but until the bootcmd reads the whole partition "
-            "only `fastboot boot` can launch it."
+            f"{BOOTCMD_SECTORS}-sector read of the old p4 test build. "
+            "Use p4 v2 or later for automatic boot, or `fastboot boot` for a RAM test."
         )
     else:
         print(
-            f"OK: wrote {output} ({size} bytes). It fits the "
-            f"{BOOTCMD_SECTORS}-sector bootcmd read of the autoboot U-Boot."
+            f"OK: wrote {output} ({size} bytes). It fits even the old "
+            f"{BOOTCMD_SECTORS}-sector bootcmd read."
         )
 
 
