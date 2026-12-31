@@ -67,10 +67,36 @@ static void test_shutdown_handoff_stays_single(void)
     assert(!power_take_shutdown(&service));
 }
 
+static void test_release_waiting_in_new_reader_is_not_discarded(void)
+{
+    struct power_state state = { 0 };
+
+    power_event(&state, 1000000, true, 0);
+    uint64_t cutoff = state.last_event_us;
+    power_event(&state, 1000000, true, cutoff);
+    power_event(&state, 4000000, false, cutoff);
+    power_ready(&state, 4001, 30);
+    assert(power_take_shutdown(&state));
+    assert(!power_take_shutdown(&state));
+}
+
+static void test_buffered_early_tap_does_not_shorten_first_light(void)
+{
+    struct power_state state = { 0 };
+
+    power_ready(&state, 5000, 30);
+    power_event(&state, 2000000, true, 0);
+    power_event(&state, 2100000, false, 0);
+    assert(power_light_on(&state, 34999));
+    assert(!power_light_on(&state, 35000));
+}
+
 int main(void)
 {
     test_short_press_restarts_light_timer();
     test_shutdown_handoff_stays_single();
+    test_release_waiting_in_new_reader_is_not_discarded();
+    test_buffered_early_tap_does_not_shorten_first_light();
     return 0;
 }
 ''',
